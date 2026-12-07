@@ -2,18 +2,28 @@
 page_title: "gravitino_jobs Data Source - terraform-provider-gravitino"
 subcategory: ""
 description: |-
-  Lists the job runs of a metalake, optionally filtered by job template name.
+  Lists the job runs of a metalake, optionally filtered by job template and by the time the jobs were queued, started or finished, and optionally sorted. Requires Gravitino >= 2.0.0 for queued_after, started_after, finished_after, sort_by, sort_order and runtime_job_template.
 ---
 
 # gravitino_jobs Data Source
 
-Lists the job runs of a metalake, optionally filtered by job template name.
+Lists the job runs of a metalake, optionally filtered by job template and by the time the jobs were queued, started or finished, and optionally sorted. Requires Gravitino >= 2.0.0 for queued_after, started_after, finished_after, sort_by, sort_order and runtime_job_template.
 
 ## Example Usage
 
 ```terraform
 data "gravitino_jobs" "example" {
   metalake = "example_metalake"
+}
+
+# The time filters and the sort order require Gravitino >= 2.0.0. Every supplied
+# time filter must match, and jobs without a value for sort_by sort last.
+data "gravitino_jobs" "started_since" {
+  metalake      = "example_metalake"
+  job_template  = "daily_etl"
+  started_after = "2026-08-18T00:00:00Z"
+  sort_by       = "startedAt"
+  sort_order    = "desc"
 }
 ```
 
@@ -26,7 +36,12 @@ data "gravitino_jobs" "example" {
 
 ### Optional
 
-- `job_template` (String) Only return job runs of this job template.
+- `finished_after` (String) Only return jobs finished at or after this ISO-8601 instant; jobs that have not finished yet are excluded. A job must satisfy every supplied time filter. Requires Gravitino >= 2.0.0.
+- `job_template` (String) Only return job runs of this job template. Sent to the server as the jobTemplateName filter on Gravitino >= 2.0.0; on older servers the result is filtered client-side.
+- `queued_after` (String) Only return jobs queued at or after this ISO-8601 instant. A job must satisfy every supplied time filter. Requires Gravitino >= 2.0.0.
+- `sort_by` (String) The field to sort the returned jobs by. One of: queuedAt, startedAt, finishedAt. Jobs with no value for the selected field always sort last. Defaults to queuedAt. Requires Gravitino >= 2.0.0.
+- `sort_order` (String) The sort order. One of: asc, desc. Defaults to desc. Requires Gravitino >= 2.0.0.
+- `started_after` (String) Only return jobs started at or after this ISO-8601 instant; jobs that have not started yet are excluded. A job must satisfy every supplied time filter. Requires Gravitino >= 2.0.0.
 
 ### Read-Only
 
@@ -42,11 +57,43 @@ Read-Only:
 - `job_id` (String) The unique identifier of the job run.
 - `job_template` (String) The name of the job template the job runs.
 - `queued_at` (String) The time the job was queued (RFC3339).
+- `runtime_job_template` (Object) The resolved job template that was actually submitted for execution, with placeholders replaced. Always null on Gravitino versions before 2.0.0, which do not report it. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedatt--jobs--runtime_job_template))
 - `started_at` (String) The time the job started (RFC3339).
 - `status` (String) The current status of the job run.
 
 <a id="nestedatt--jobs--audit"></a>
 ### Nested Schema for `jobs.audit`
+
+Read-Only:
+
+- `create_time` (String)
+- `creator` (String)
+- `last_modified_time` (String)
+- `last_modifier` (String)
+
+
+<a id="nestedatt--jobs--runtime_job_template"></a>
+### Nested Schema for `jobs.runtime_job_template`
+
+Read-Only:
+
+- `archives` (List of String)
+- `arguments` (List of String)
+- `audit` (Object) (see [below for nested schema](#nestedobjatt--jobs--runtime_job_template--audit))
+- `class_name` (String)
+- `comment` (String)
+- `configs` (Map of String)
+- `custom_fields` (Map of String)
+- `environments` (Map of String)
+- `executable` (String)
+- `files` (List of String)
+- `jars` (List of String)
+- `job_type` (String)
+- `name` (String)
+- `scripts` (List of String)
+
+<a id="nestedobjatt--jobs--runtime_job_template--audit"></a>
+### Nested Schema for `jobs.runtime_job_template.audit`
 
 Read-Only:
 
