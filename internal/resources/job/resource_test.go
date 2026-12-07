@@ -5,7 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
@@ -92,46 +94,64 @@ func jobRaw(t *testing.T, s schema.Schema, model res.JobResourceModel) tftypes.V
 // are known, every computed attribute is unknown.
 func jobPlanModel(jobConf types.Map) res.JobResourceModel {
 	return res.JobResourceModel{
-		ID:          types.StringUnknown(),
-		Metalake:    types.StringValue("test_metalake"),
-		JobTemplate: types.StringValue("test_run_get"),
-		JobConf:     jobConf,
-		JobID:       types.StringUnknown(),
-		Status:      types.StringUnknown(),
-		QueuedAt:    types.StringUnknown(),
-		StartedAt:   types.StringUnknown(),
-		FinishedAt:  types.StringUnknown(),
-		Audit:       types.ObjectUnknown(res.AuditAttrTypes),
+		ID:                 types.StringUnknown(),
+		Metalake:           types.StringValue("test_metalake"),
+		JobTemplate:        types.StringValue("test_run_get"),
+		JobConf:            jobConf,
+		IncludeOutput:      types.BoolValue(false),
+		OutputMaxLines:     types.Int64Null(),
+		OutputMaxBytes:     types.Int64Null(),
+		JobID:              types.StringUnknown(),
+		Status:             types.StringUnknown(),
+		QueuedAt:           types.StringUnknown(),
+		StartedAt:          types.StringUnknown(),
+		FinishedAt:         types.StringUnknown(),
+		RuntimeJobTemplate: types.ObjectUnknown(models.JobTemplateAttrTypes),
+		Stdout:             types.ListUnknown(types.StringType),
+		Stderr:             types.ListUnknown(types.StringType),
+		Audit:              types.ObjectUnknown(res.AuditAttrTypes),
 	}
 }
 
 func jobStateModel(status string) res.JobResourceModel {
 	return res.JobResourceModel{
-		ID:          types.StringValue("test_metalake.job-12345"),
-		Metalake:    types.StringValue("test_metalake"),
-		JobTemplate: types.StringValue("test_run_get"),
-		JobConf:     types.MapNull(types.StringType),
-		JobID:       types.StringValue("job-12345"),
-		Status:      types.StringValue(status),
-		QueuedAt:    types.StringNull(),
-		StartedAt:   types.StringNull(),
-		FinishedAt:  types.StringNull(),
-		Audit:       types.ObjectNull(res.AuditAttrTypes),
+		ID:                 types.StringValue("test_metalake.job-12345"),
+		Metalake:           types.StringValue("test_metalake"),
+		JobTemplate:        types.StringValue("test_run_get"),
+		JobConf:            types.MapNull(types.StringType),
+		IncludeOutput:      types.BoolValue(false),
+		OutputMaxLines:     types.Int64Null(),
+		OutputMaxBytes:     types.Int64Null(),
+		JobID:              types.StringValue("job-12345"),
+		Status:             types.StringValue(status),
+		QueuedAt:           types.StringNull(),
+		StartedAt:          types.StringNull(),
+		FinishedAt:         types.StringNull(),
+		RuntimeJobTemplate: types.ObjectNull(models.JobTemplateAttrTypes),
+		Stdout:             types.ListNull(types.StringType),
+		Stderr:             types.ListNull(types.StringType),
+		Audit:              types.ObjectNull(res.AuditAttrTypes),
 	}
 }
 
 func jobNullModel() res.JobResourceModel {
 	return res.JobResourceModel{
-		ID:          types.StringNull(),
-		Metalake:    types.StringNull(),
-		JobTemplate: types.StringNull(),
-		JobConf:     types.MapNull(types.StringType),
-		JobID:       types.StringNull(),
-		Status:      types.StringNull(),
-		QueuedAt:    types.StringNull(),
-		StartedAt:   types.StringNull(),
-		FinishedAt:  types.StringNull(),
-		Audit:       types.ObjectNull(res.AuditAttrTypes),
+		ID:                 types.StringNull(),
+		Metalake:           types.StringNull(),
+		JobTemplate:        types.StringNull(),
+		JobConf:            types.MapNull(types.StringType),
+		IncludeOutput:      types.BoolNull(),
+		OutputMaxLines:     types.Int64Null(),
+		OutputMaxBytes:     types.Int64Null(),
+		JobID:              types.StringNull(),
+		Status:             types.StringNull(),
+		QueuedAt:           types.StringNull(),
+		StartedAt:          types.StringNull(),
+		FinishedAt:         types.StringNull(),
+		RuntimeJobTemplate: types.ObjectNull(models.JobTemplateAttrTypes),
+		Stdout:             types.ListNull(types.StringType),
+		Stderr:             types.ListNull(types.StringType),
+		Audit:              types.ObjectNull(res.AuditAttrTypes),
 	}
 }
 
@@ -161,6 +181,13 @@ func TestJobResourceModelMatchesSchema(t *testing.T) {
 		t.Fatalf("audit attribute = %T, want schema.ObjectAttribute", resp.Schema.Attributes["audit"])
 	}
 	modeltest.AssertAttributesMatch(t, models.AuditTFSDK{}, modeltest.Keys(audit.AttributeTypes))
+
+	runtimeTemplate, ok := resp.Schema.Attributes["runtime_job_template"].(schema.ObjectAttribute)
+	if !ok {
+		t.Fatalf("runtime_job_template attribute = %T, want schema.ObjectAttribute",
+			resp.Schema.Attributes["runtime_job_template"])
+	}
+	modeltest.AssertAttributesMatch(t, models.JobTemplateTFSDK{}, modeltest.Keys(runtimeTemplate.AttributeTypes))
 }
 
 func TestJobResource_Schema(t *testing.T) {
@@ -174,8 +201,9 @@ func TestJobResource_Schema(t *testing.T) {
 
 	s := jobSchema(t, r)
 	for _, name := range []string{
-		"id", "metalake", "job_template", "job_conf", "job_id",
-		"status", "queued_at", "started_at", "finished_at", "audit",
+		"id", "metalake", "job_template", "job_conf", "include_output",
+		"output_max_lines", "output_max_bytes", "job_id", "status", "queued_at",
+		"started_at", "finished_at", "runtime_job_template", "stdout", "stderr", "audit",
 	} {
 		if _, ok := s.Attributes[name]; !ok {
 			t.Errorf("missing attribute %s", name)
@@ -195,12 +223,14 @@ func TestJobResource_Create(t *testing.T) {
 	var (
 		gotMethod string
 		gotPath   string
+		gotQuery  string
 		gotBody   []byte
 	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
 		gotBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
 		_, _ = w.Write([]byte(jobResponseExample))
@@ -225,6 +255,10 @@ func TestJobResource_Create(t *testing.T) {
 
 	if gotMethod != http.MethodPost || gotPath != jobsRunsPath {
 		t.Fatalf("expected POST %s, got %s %s", jobsRunsPath, gotMethod, gotPath)
+	}
+	// A run without include_output must not send a single output parameter.
+	if gotQuery != "" {
+		t.Fatalf("expected no query parameters, got %q", gotQuery)
 	}
 	assertJSONEqual(t, `{"jobTemplateName":"test_run_get","jobConf":{"arg1":"value1","arg2":"value2"}}`, gotBody)
 
@@ -327,10 +361,14 @@ func TestJobResource_Read_NotFoundRemovesResource(t *testing.T) {
 }
 
 func TestJobResource_Read(t *testing.T) {
-	var gotPath string
+	var (
+		gotPath  string
+		gotQuery string
+	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
 		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
 		_, _ = w.Write([]byte(jobResponseWithStatus("succeeded")))
 	}))
@@ -349,6 +387,9 @@ func TestJobResource_Read(t *testing.T) {
 	}
 	if gotPath != jobsRunsPath+"/job-12345" {
 		t.Fatalf("expected GET %s/job-12345, got %s", jobsRunsPath, gotPath)
+	}
+	if gotQuery != "" {
+		t.Fatalf("a read without include_output must not send output parameters, got %q", gotQuery)
 	}
 
 	var refreshed res.JobResourceModel
@@ -485,5 +526,348 @@ func TestJobResource_ImportState_Invalid(t *testing.T) {
 				t.Fatalf("expected an error for import ID %q", id)
 			}
 		})
+	}
+}
+
+// jobResponseV2Example is the exact `JobResponse` example of the Gravitino
+// v2.0.0 jobs spec (docs/open-api/jobs.yaml, components/examples/JobResponse).
+const jobResponseV2Example = `{
+  "code": 0,
+  "job": {
+    "jobId": "job-12345",
+    "jobTemplateName": "test_run_get",
+    "status": "succeeded",
+    "audit": {
+      "createTime": "2025-08-12T02:14:28.205023Z",
+      "creator": "anonymous"
+    },
+    "queuedAt": "2025-08-12T02:14:28.205023Z",
+    "startedAt": "2025-08-12T02:14:31.098231Z",
+    "finishedAt": "2025-08-12T02:15:03.512847Z",
+    "runtimeJobTemplate": {
+      "name": "test_run_get",
+      "jobType": "shell",
+      "comment": "Test shell job template",
+      "executable": "https://repo.example.com/jobs/test-job.sh",
+      "arguments": ["value1", "value2"],
+      "environments": {},
+      "customFields": {},
+      "scripts": ["https://repo.example.com/jobs/common.sh"],
+      "audit": {
+        "createTime": "2025-08-12T02:00:00.000000Z",
+        "creator": "anonymous"
+      }
+    }
+  }
+}`
+
+// jobResponseWithOutputExample is jobResponseV2Example plus the stdout/stderr
+// arrays the v2.0.0 Job schema documents for includeOutput=true.
+const jobResponseWithOutputExample = `{
+  "code": 0,
+  "job": {
+    "jobId": "job-12345",
+    "jobTemplateName": "test_run_get",
+    "status": "succeeded",
+    "audit": {
+      "createTime": "2025-08-12T02:14:28.205023Z",
+      "creator": "anonymous"
+    },
+    "queuedAt": "2025-08-12T02:14:28.205023Z",
+    "startedAt": "2025-08-12T02:14:31.098231Z",
+    "finishedAt": "2025-08-12T02:15:03.512847Z",
+    "runtimeJobTemplate": {
+      "name": "test_run_get",
+      "jobType": "shell",
+      "comment": "Test shell job template",
+      "executable": "https://repo.example.com/jobs/test-job.sh",
+      "arguments": ["value1", "value2"],
+      "environments": {},
+      "customFields": {},
+      "scripts": ["https://repo.example.com/jobs/common.sh"],
+      "audit": {
+        "createTime": "2025-08-12T02:00:00.000000Z",
+        "creator": "anonymous"
+      }
+    },
+    "stdout": ["Hello from the job", "done"],
+    "stderr": ["warning: something"]
+  }
+}`
+
+// TestJobResource_Create_IncludeOutput proves an opt-in run reads the output
+// back once: the run itself accepts no output parameter, so the resource issues
+// a second GET with includeOutput=true.
+func TestJobResource_Create_IncludeOutput(t *testing.T) {
+	var (
+		runCalls   int
+		outputPath string
+		outputQry  url.Values
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == jobsRunsPath:
+			runCalls++
+			_, _ = w.Write([]byte(jobResponseV2Example))
+		case r.Method == http.MethodGet && r.URL.Path == jobsRunsPath+"/job-12345":
+			outputPath = r.URL.Path
+			outputQry = r.URL.Query()
+			_, _ = w.Write([]byte(jobResponseWithOutputExample))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	r := newJobResource(t, server.URL)
+	ctx := context.Background()
+	s := jobSchema(t, r)
+
+	plan := jobPlanModel(types.MapNull(types.StringType))
+	plan.IncludeOutput = types.BoolValue(true)
+	plan.OutputMaxLines = types.Int64Value(2)
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: jobRaw(t, s, plan)}}, resp)
+
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+	if runCalls != 1 {
+		t.Fatalf("expected exactly one run, got %d", runCalls)
+	}
+	if outputPath != jobsRunsPath+"/job-12345" {
+		t.Fatalf("expected GET %s/job-12345, got %q", jobsRunsPath, outputPath)
+	}
+	if got := outputQry.Get("includeOutput"); got != "true" {
+		t.Errorf("includeOutput = %q, want true", got)
+	}
+	if got := outputQry.Get("outputMaxLines"); got != "2" {
+		t.Errorf("outputMaxLines = %q, want 2", got)
+	}
+
+	var state res.JobResourceModel
+	resp.Diagnostics.Append(resp.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("failed to read created state: %v", resp.Diagnostics)
+	}
+
+	var stdout, stderr []string
+	resp.Diagnostics.Append(state.Stdout.ElementsAs(ctx, &stdout, false)...)
+	resp.Diagnostics.Append(state.Stderr.ElementsAs(ctx, &stderr, false)...)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("failed to decode output: %v", resp.Diagnostics)
+	}
+	if want := []string{"Hello from the job", "done"}; !reflect.DeepEqual(stdout, want) {
+		t.Errorf("stdout = %v, want %v", stdout, want)
+	}
+	if want := []string{"warning: something"}; !reflect.DeepEqual(stderr, want) {
+		t.Errorf("stderr = %v, want %v", stderr, want)
+	}
+
+	var template models.JobTemplateTFSDK
+	resp.Diagnostics.Append(state.RuntimeJobTemplate.As(ctx, &template, basetypes.ObjectAsOptions{})...)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("failed to decode runtime_job_template: %v", resp.Diagnostics)
+	}
+	if got := template.Name.ValueString(); got != "test_run_get" {
+		t.Errorf("runtime_job_template.name = %q", got)
+	}
+}
+
+// TestJobResource_Create_NoOutputKeepsOutputNull proves a default run never asks
+// for output: one request, no query parameter, null stdout/stderr.
+func TestJobResource_Create_NoOutputKeepsOutputNull(t *testing.T) {
+	var (
+		calls  int
+		query  string
+		method string
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		method = r.Method
+		query = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(jobResponseWithOutputExample))
+	}))
+	defer server.Close()
+
+	r := newJobResource(t, server.URL)
+	ctx := context.Background()
+	s := jobSchema(t, r)
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{
+		Plan: tfsdk.Plan{Schema: s, Raw: jobRaw(t, s, jobPlanModel(types.MapNull(types.StringType)))},
+	}, resp)
+
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+	if calls != 1 || method != http.MethodPost {
+		t.Fatalf("expected a single POST with no follow-up read, got %d calls (last %s)", calls, method)
+	}
+	if query != "" {
+		t.Fatalf("expected no query parameters, got %q", query)
+	}
+
+	var state res.JobResourceModel
+	resp.Diagnostics.Append(resp.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("failed to read created state: %v", resp.Diagnostics)
+	}
+	if !state.Stdout.IsNull() || !state.Stderr.IsNull() {
+		t.Error("stdout/stderr must stay null when include_output is false, even if the server sends output")
+	}
+	if state.RuntimeJobTemplate.IsNull() {
+		t.Error("runtime_job_template is reported with every job and must be populated")
+	}
+}
+
+// TestJobResource_Update_OutputPreference proves the output preferences are
+// read preferences: changing them re-reads the immutable run instead of starting
+// a new one.
+func TestJobResource_Update_OutputPreference(t *testing.T) {
+	var (
+		outsideCalls int
+		outputQry    url.Values
+		runCalls     int
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == jobsRunsPath:
+			runCalls++
+			_, _ = w.Write([]byte(jobResponseV2Example))
+		case r.Method == http.MethodGet && r.URL.Path == jobsRunsPath+"/job-12345":
+			outsideCalls++
+			outputQry = r.URL.Query()
+			_, _ = w.Write([]byte(jobResponseWithOutputExample))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	r := newJobResource(t, server.URL)
+	ctx := context.Background()
+	s := jobSchema(t, r)
+
+	state := jobStateModel("succeeded")
+	plan := jobStateModel("succeeded")
+	plan.IncludeOutput = types.BoolValue(true)
+	plan.RuntimeJobTemplate = types.ObjectUnknown(models.JobTemplateAttrTypes)
+	plan.Stdout = types.ListUnknown(types.StringType)
+	plan.Stderr = types.ListUnknown(types.StringType)
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: jobRaw(t, s, state)}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: jobRaw(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: jobRaw(t, s, state)},
+	}, resp)
+
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+	if runCalls != 0 {
+		t.Fatal("changing include_output must not start a new job run")
+	}
+	if outsideCalls != 1 {
+		t.Fatalf("expected one read, got %d", outsideCalls)
+	}
+	if got := outputQry.Get("includeOutput"); got != "true" {
+		t.Errorf("includeOutput = %q, want true", got)
+	}
+
+	var refreshed res.JobResourceModel
+	resp.Diagnostics.Append(resp.State.Get(ctx, &refreshed)...)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("failed to read updated state: %v", resp.Diagnostics)
+	}
+	if refreshed.Stdout.IsNull() || refreshed.Stderr.IsNull() {
+		t.Error("expected the update to store the fetched output")
+	}
+}
+
+func TestJobResource_Update_ImmutableAttributeRejected(t *testing.T) {
+	var calls int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(jobResponseV2Example))
+	}))
+	defer server.Close()
+
+	r := newJobResource(t, server.URL)
+	ctx := context.Background()
+	s := jobSchema(t, r)
+
+	state := jobStateModel("succeeded")
+	plan := jobStateModel("succeeded")
+	plan.JobTemplate = types.StringValue("another_template")
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s, Raw: jobRaw(t, s, state)}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: jobRaw(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: jobRaw(t, s, state)},
+	}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a diagnostic for a changed job_template")
+	}
+	if calls != 0 {
+		t.Fatal("a rejected update must not reach the API")
+	}
+	if got := resp.Diagnostics.Errors()[0].Summary(); !strings.Contains(got, "Job update not supported") {
+		t.Errorf("summary = %q", got)
+	}
+}
+
+func TestJobResource_Read_RequiresGravitino200(t *testing.T) {
+	jobsCalls := 0
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		if r.URL.Path == "/api/version" {
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"1.3.1","compileDate":"2026-01-01","gitCommit":"abc"}}`))
+			return
+		}
+		jobsCalls++
+		_, _ = w.Write([]byte(jobResponseWithOutputExample))
+	}))
+	defer server.Close()
+
+	c, err := client.New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("client.New() error = %v", err)
+	}
+	if err := c.DetectServerVersion(context.Background()); err != nil {
+		t.Fatalf("DetectServerVersion() error = %v", err)
+	}
+	r := res.New().(*res.JobResource)
+	r.SetClient(c)
+
+	ctx := context.Background()
+	s := jobSchema(t, r)
+
+	state := jobStateModel("succeeded")
+	state.IncludeOutput = types.BoolValue(true)
+
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: jobRaw(t, s, state)}}
+	r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: jobRaw(t, s, state)}}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic for include_output on Gravitino 1.3.1")
+	}
+	if jobsCalls != 0 {
+		t.Fatal("the provider must not send the output request to an older server")
+	}
+	if got := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(got, "requires Gravitino >= 2.0.0") {
+		t.Errorf("detail = %q", got)
 	}
 }

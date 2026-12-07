@@ -10,14 +10,17 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/models"
 	"github.com/gravitino/terraform-provider-gravitino/internal/providerbase"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
@@ -39,16 +42,22 @@ func New() resource.Resource {
 }
 
 type JobResourceModel struct {
-	ID          types.String `tfsdk:"id"`
-	Metalake    types.String `tfsdk:"metalake"`
-	JobTemplate types.String `tfsdk:"job_template"`
-	JobConf     types.Map    `tfsdk:"job_conf"`
-	JobID       types.String `tfsdk:"job_id"`
-	Status      types.String `tfsdk:"status"`
-	QueuedAt    types.String `tfsdk:"queued_at"`
-	StartedAt   types.String `tfsdk:"started_at"`
-	FinishedAt  types.String `tfsdk:"finished_at"`
-	Audit       types.Object `tfsdk:"audit"`
+	ID                 types.String `tfsdk:"id"`
+	Metalake           types.String `tfsdk:"metalake"`
+	JobTemplate        types.String `tfsdk:"job_template"`
+	JobConf            types.Map    `tfsdk:"job_conf"`
+	IncludeOutput      types.Bool   `tfsdk:"include_output"`
+	OutputMaxLines     types.Int64  `tfsdk:"output_max_lines"`
+	OutputMaxBytes     types.Int64  `tfsdk:"output_max_bytes"`
+	JobID              types.String `tfsdk:"job_id"`
+	Status             types.String `tfsdk:"status"`
+	QueuedAt           types.String `tfsdk:"queued_at"`
+	StartedAt          types.String `tfsdk:"started_at"`
+	FinishedAt         types.String `tfsdk:"finished_at"`
+	RuntimeJobTemplate types.Object `tfsdk:"runtime_job_template"`
+	Stdout             types.List   `tfsdk:"stdout"`
+	Stderr             types.List   `tfsdk:"stderr"`
+	Audit              types.Object `tfsdk:"audit"`
 }
 
 var AuditAttrTypes = models.AuditAttrTypes
@@ -105,6 +114,33 @@ func (r *JobResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				},
 				Description: "The job configuration passed to the job run.",
 			},
+			"include_output": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				Description: "Whether to fetch the job's captured stdout/stderr output into state. The " +
+					"output is fetched live from the job executor on every read, so leave this false " +
+					"unless it is needed. It does not configure the run: changing it only changes what " +
+					"the next read captures. Requires Gravitino >= 2.0.0.",
+			},
+			"output_max_lines": schema.Int64Attribute{
+				Optional: true,
+				Validators: []validator.Int64{
+					int64validator.AtLeast(1),
+				},
+				Description: "The maximum number of most recent output lines to keep in state. Only " +
+					"valid when include_output is true, and only narrows the server's global cap. " +
+					"Requires Gravitino >= 2.0.0.",
+			},
+			"output_max_bytes": schema.Int64Attribute{
+				Optional: true,
+				Validators: []validator.Int64{
+					int64validator.AtLeast(1),
+				},
+				Description: "The maximum number of most recent output bytes to keep in state. Only " +
+					"valid when include_output is true, and only narrows the server's global cap. " +
+					"Requires Gravitino >= 2.0.0.",
+			},
 			"job_id": schema.StringAttribute{
 				Computed: true,
 				PlanModifiers: []planmodifier.String{
@@ -140,6 +176,25 @@ func (r *JobResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				},
 				Description: "The time the job finished (RFC3339).",
 			},
+			"runtime_job_template": schema.ObjectAttribute{
+				Computed:       true,
+				AttributeTypes: models.JobTemplateAttrTypes,
+				Description: "The resolved job template that was actually submitted for execution, with " +
+					"placeholders replaced. Always null on Gravitino versions before 2.0.0, which do not " +
+					"report it. Requires Gravitino >= 2.0.0.",
+			},
+			"stdout": schema.ListAttribute{
+				ElementType: types.StringType,
+				Computed:    true,
+				Description: "The captured standard output of the job, as a list of lines. Only " +
+					"populated when include_output is true, null otherwise. Requires Gravitino >= 2.0.0.",
+			},
+			"stderr": schema.ListAttribute{
+				ElementType: types.StringType,
+				Computed:    true,
+				Description: "The captured standard error output of the job, as a list of lines. Only " +
+					"populated when include_output is true, null otherwise. Requires Gravitino >= 2.0.0.",
+			},
 			"audit": schema.ObjectAttribute{
 				Computed:       true,
 				AttributeTypes: AuditAttrTypes,
@@ -164,6 +219,11 @@ func (r *JobResource) Create(ctx context.Context, req resource.CreateRequest, re
 		"template": plan.JobTemplate.ValueString(),
 	})
 
+	output, ok := outputOptionsFromConfig(r.Client, &plan, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+
 	runReq := &models.JobRunRequest{
 		JobTemplateName: plan.JobTemplate.ValueString(),
 		JobConf:         mapFromTF(plan.JobConf),
@@ -173,6 +233,17 @@ func (r *JobResource) Create(ctx context.Context, req resource.CreateRequest, re
 	if err != nil {
 		resp.Diagnostics.Append(client.NewResourceError("running job", plan.JobTemplate.ValueString(), err)...)
 		return
+	}
+
+	// The run response carries the job object, but the API only captures the
+	// output when the request asks for it, so a run that wants stdout/stderr
+	// reads the job back once with the output parameters.
+	if output != nil {
+		result, err = r.Client.GetJob(ctx, plan.Metalake.ValueString(), result.Job.JobID, output)
+		if err != nil {
+			resp.Diagnostics.Append(client.NewResourceError("reading job output", result.Job.JobID, err)...)
+			return
+		}
 	}
 
 	setStateFromJob(ctx, &resp.Diagnostics, plan.Metalake.ValueString(), &result.Job, &plan)
@@ -200,7 +271,18 @@ func (r *JobResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 		"job_id":   state.JobID.ValueString(),
 	})
 
-	result, err := r.Client.GetJob(ctx, state.Metalake.ValueString(), state.JobID.ValueString())
+	// An imported job has no recorded output preference yet; false keeps the
+	// read identical to the pre-2.0.0 call and gives the next plan a known value.
+	if state.IncludeOutput.IsNull() || state.IncludeOutput.IsUnknown() {
+		state.IncludeOutput = types.BoolValue(false)
+	}
+
+	output, ok := outputOptionsFromConfig(r.Client, &state, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+
+	result, err := r.Client.GetJob(ctx, state.Metalake.ValueString(), state.JobID.ValueString(), output)
 	if err != nil {
 		if client.IsNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
@@ -220,13 +302,54 @@ func (r *JobResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 	tflog.Debug(ctx, "Read job", map[string]interface{}{"job_id": state.JobID.ValueString()})
 }
 
-// Update is unreachable: every configurable attribute forces a replacement. It
-// exists only to satisfy the resource interface.
+// Update only runs for the output preferences: every attribute that configures
+// the run itself carries RequiresReplace. A job run is immutable, so an update
+// re-reads the job with the planned output settings instead of mutating it.
 func (r *JobResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	resp.Diagnostics.AddError(
-		"Job update not supported",
-		"A Gravitino job run is immutable. Changing job_template, job_conf or metalake starts a new job run.",
-	)
+	var plan, state JobResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if !plan.Metalake.Equal(state.Metalake) || !plan.JobTemplate.Equal(state.JobTemplate) ||
+		!plan.JobConf.Equal(state.JobConf) {
+		resp.Diagnostics.AddError(
+			"Job update not supported",
+			"A Gravitino job run is immutable. Changing job_template, job_conf or metalake starts a new job run.",
+		)
+		return
+	}
+
+	output, ok := outputOptionsFromConfig(r.Client, &plan, &resp.Diagnostics)
+	if !ok {
+		return
+	}
+
+	tflog.Debug(ctx, "Refreshing job output", map[string]interface{}{
+		"metalake": plan.Metalake.ValueString(),
+		"job_id":   plan.JobID.ValueString(),
+	})
+
+	result, err := r.Client.GetJob(ctx, plan.Metalake.ValueString(), plan.JobID.ValueString(), output)
+	if err != nil {
+		if client.IsNotFoundError(err) {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		resp.Diagnostics.Append(client.NewResourceError("updating job", plan.JobID.ValueString(), err)...)
+		return
+	}
+
+	setStateFromJob(ctx, &resp.Diagnostics, plan.Metalake.ValueString(), &result.Job, &plan)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
+
+	tflog.Debug(ctx, "Refreshed job output", map[string]interface{}{"job_id": plan.JobID.ValueString()})
 }
 
 func (r *JobResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -241,7 +364,7 @@ func (r *JobResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 
 	tflog.Debug(ctx, "Cancelling job", map[string]interface{}{"metalake": metalake, "job_id": jobID})
 
-	current, err := r.Client.GetJob(ctx, metalake, jobID)
+	current, err := r.Client.GetJob(ctx, metalake, jobID, nil)
 	if err != nil {
 		if client.IsNotFoundError(err) {
 			// Already gone: nothing to cancel.
@@ -286,7 +409,7 @@ func waitForTerminalJob(ctx context.Context, c *client.Client, metalake, jobID s
 			if time.Now().After(deadline) {
 				return
 			}
-			current, err := c.GetJob(ctx, metalake, jobID)
+			current, err := c.GetJob(ctx, metalake, jobID, nil)
 			if err != nil {
 				return
 			}
@@ -333,6 +456,26 @@ func setStateFromJob(ctx context.Context, diags *diag.Diagnostics, metalake stri
 	model.QueuedAt = timeToString(job.QueuedAt)
 	model.StartedAt = timeToString(job.StartedAt)
 	model.FinishedAt = timeToString(job.FinishedAt)
+
+	runtimeTemplate, d := models.JobTemplateToObjectValue(ctx, job.RuntimeJobTemplate)
+	diags.Append(d...)
+	if diags.HasError() {
+		return
+	}
+	model.RuntimeJobTemplate = runtimeTemplate
+
+	// The plan decides whether output belongs in state: a run without
+	// include_output keeps stdout/stderr null even if a server returned them.
+	if includeOutputRequested(model) {
+		model.Stdout = models.JobOutputLinesToTF(ctx, job.Stdout, diags)
+		model.Stderr = models.JobOutputLinesToTF(ctx, job.Stderr, diags)
+	} else {
+		model.Stdout = types.ListNull(types.StringType)
+		model.Stderr = types.ListNull(types.StringType)
+	}
+	if diags.HasError() {
+		return
+	}
 
 	auditObj, d := auditToObjectValue(ctx, job.Audit)
 	diags.Append(d...)
