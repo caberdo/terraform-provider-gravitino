@@ -24,6 +24,8 @@ var _ datasource.DataSourceWithConfigure = &IdpUserDataSource{}
 // that configuration every IDP endpoint answers HTTP 404.
 const IdpUserDataSourceDescription = "Gets a built-in IDP user. " +
 	"Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. " +
+	"The `enabled` flag is reported by Gravitino >= 2.0.0 and is always true on older " +
+	"servers, which have no enable/disable switch. " +
 	"The built-in IDP REST API also needs " +
 	"`gravitino.authenticators = basic` (without `simple`) and " +
 	"`gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature`, " +
@@ -39,8 +41,9 @@ func NewDataSource() datasource.DataSource {
 }
 
 type IdpUserDataSourceModel struct {
-	Name   types.String `tfsdk:"name"`
-	Groups types.Set    `tfsdk:"groups"`
+	Name    types.String `tfsdk:"name"`
+	Enabled types.Bool   `tfsdk:"enabled"`
+	Groups  types.Set    `tfsdk:"groups"`
 }
 
 func (d *IdpUserDataSource) Metadata(_ context.Context, _ datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -54,6 +57,10 @@ func (d *IdpUserDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 			"name": schema.StringAttribute{
 				Required:    true,
 				Description: "The username.",
+			},
+			"enabled": schema.BoolAttribute{
+				Computed:    true,
+				Description: "Whether the user is enabled. Reported by Gravitino >= 2.0.0; always true on older servers, which have no enable/disable switch.",
 			},
 			"groups": schema.SetAttribute{
 				Computed:    true,
@@ -82,6 +89,7 @@ func (d *IdpUserDataSource) Read(ctx context.Context, req datasource.ReadRequest
 	}
 
 	config.Name = types.StringValue(result.User.Name)
+	config.Enabled = types.BoolValue(result.User.IsEnabled())
 	groups, diags := stringSliceToList(ctx, result.User.Groups)
 	resp.Diagnostics.Append(diags...)
 	config.Groups = groups

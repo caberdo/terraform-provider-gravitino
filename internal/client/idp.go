@@ -25,12 +25,41 @@ func (c *Client) GetIdpUser(ctx context.Context, user string) (*models.IdpUserRe
 	return &result, nil
 }
 
-// ChangeIdpUserPassword implements PUT /idp/users/{user}, whose body is a
-// ChangePasswordRequest: the endpoint cannot change anything else about a user.
-func (c *Client) ChangeIdpUserPassword(ctx context.Context, user string, req *models.IdpChangePasswordRequest) (*models.IdpUserResponse, error) {
-	path := fmt.Sprintf("/idp/users/%s", url.PathEscape(user))
+// ChangeIdpUserPassword changes a built-in IDP user's password. Gravitino 2.0.0
+// moved the operation from PUT /idp/users/{user} with a `password` body to
+// PUT /idp/users/{user}/password with `newPassword` (and an optional
+// `oldPassword` for a self-service change), so the request follows the detected
+// server version. OldPassword is ignored by the pre-2.0.0 endpoint, which cannot
+// verify it.
+//
+// AtLeast treats an unknown version as current, so a blocked version probe
+// selects the 2.0.0 form, matching the permissive existence gates.
+func (c *Client) ChangeIdpUserPassword(ctx context.Context, user, newPassword, oldPassword string) (*models.IdpUserResponse, error) {
 	var result models.IdpUserResponse
+	if c.AtLeast(2, 0, 0) {
+		path := fmt.Sprintf("/idp/users/%s/password", url.PathEscape(user))
+		req := &models.IdpChangePasswordV2Request{NewPassword: newPassword, OldPassword: oldPassword}
+		if err := c.Put(ctx, path, req, &result); err != nil {
+			return nil, err
+		}
+		return &result, nil
+	}
+
+	path := fmt.Sprintf("/idp/users/%s", url.PathEscape(user))
+	req := &models.IdpChangePasswordRequest{Password: newPassword}
 	if err := c.Put(ctx, path, req, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// SetIdpUserEnabled implements PUT /idp/users/{user}/enabled, which Gravitino
+// 2.0.0 added. The resource gates the call on the server version; the client
+// only shapes the request.
+func (c *Client) SetIdpUserEnabled(ctx context.Context, user string, enabled bool) (*models.IdpUserResponse, error) {
+	path := fmt.Sprintf("/idp/users/%s/enabled", url.PathEscape(user))
+	var result models.IdpUserResponse
+	if err := c.Put(ctx, path, &models.IdpUpdateUserEnabledRequest{Enabled: enabled}, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil

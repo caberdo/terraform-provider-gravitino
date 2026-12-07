@@ -2,12 +2,12 @@
 page_title: "gravitino_idp_user Resource - terraform-provider-gravitino"
 subcategory: ""
 description: |-
-  Manages a built-in IDP user for local authentication. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The built-in IDP REST API also needs gravitino.authenticators = basic (without simple) and gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature, and calls must come from a gravitino.authorization.serviceAdmins service admin, otherwise the endpoint answers HTTP 404.
+  Manages a built-in IDP user for local authentication. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The enabled flag and the old_password self-service password change require Gravitino >= 2.0.0. The built-in IDP REST API also needs gravitino.authenticators = basic (without simple) and gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature, and calls must come from a gravitino.authorization.serviceAdmins service admin, otherwise the endpoint answers HTTP 404.
 ---
 
 # gravitino_idp_user Resource
 
-Manages a built-in IDP user for local authentication. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The built-in IDP REST API also needs `gravitino.authenticators = basic` (without `simple`) and `gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature`, and calls must come from a `gravitino.authorization.serviceAdmins` service admin, otherwise the endpoint answers HTTP 404.
+Manages a built-in IDP user for local authentication. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The `enabled` flag and the `old_password` self-service password change require Gravitino >= 2.0.0. The built-in IDP REST API also needs `gravitino.authenticators = basic` (without `simple`) and `gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature`, and calls must come from a `gravitino.authorization.serviceAdmins` service admin, otherwise the endpoint answers HTTP 404.
 
 ## Example Usage
 
@@ -16,12 +16,19 @@ Manages a built-in IDP user for local authentication. Requires Gravitino >= 1.3.
 resource "gravitino_idp_user" "alice" {
   name     = "alice"
   password = "Passw0rd-Alice12"
+
+  # `enabled` requires Gravitino >= 2.0.0. Omit it to keep the server's value.
+  enabled = true
 }
 
 resource "gravitino_idp_user" "bob" {
   name     = "bob"
   password = "Passw0rd-Bob1234"
 }
+
+# A non-admin user changing their own password on Gravitino >= 2.0.0 also sets
+# `old_password` to the password it replaces. A service admin resetting another
+# user's password omits it.
 ```
 
 ## Import
@@ -40,6 +47,11 @@ terraform import gravitino_idp_user.example my_idp_user
 
 - `name` (String) The username. Must not contain ':'.
 - `password` (String, Sensitive) The password (12-64 characters). Required by the API and never returned by it.
+
+### Optional
+
+- `enabled` (Boolean) Whether the user is enabled. Requires Gravitino >= 2.0.0: on older servers every user is enabled and only the default `true` is accepted. When omitted, the server's value is kept. Updated through PUT /idp/users/{user}/enabled.
+- `old_password` (String, Sensitive) The caller's current password, required when a non-admin user changes their own password. Requires Gravitino >= 2.0.0; omit it when a service admin resets another user's password. Write-only: it is never returned by the API.
 
 ### Read-Only
 
