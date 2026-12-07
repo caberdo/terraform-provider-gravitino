@@ -57,6 +57,11 @@ type Client struct {
 	httpClient   *http.Client
 	authProvider auth.AuthProvider
 
+	// headers are Gravitino headers sent on every request next to the
+	// authentication header, such as X-Gravitino-Active-Roles. They are fixed
+	// for the lifetime of the client.
+	headers http.Header
+
 	timeout   time.Duration
 	userAgent string
 	retry     retryPolicy
@@ -127,6 +132,7 @@ func New(uri string, authProvider auth.AuthProvider, opts ...Option) (*Client, e
 	c := &Client{
 		baseURL:      u.String(),
 		authProvider: authProvider,
+		headers:      make(http.Header),
 		timeout:      DefaultTimeout,
 		userAgent:    defaultUserAgent,
 		retry:        defaultRetryPolicy(),
@@ -170,6 +176,11 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 		req.Header.Set("User-Agent", c.userAgent)
 		if body != nil {
 			req.Header.Set("Content-Type", bodyMediaType)
+		}
+		for key, values := range c.headers {
+			for _, value := range values {
+				req.Header.Add(key, value)
+			}
 		}
 
 		if c.authProvider != nil {

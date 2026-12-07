@@ -72,7 +72,7 @@ func (d *ObjectTagsDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 			},
 			"object_type": schema.StringAttribute{
 				Required: true,
-				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW requires Gravitino >= 1.3.1 and is rejected on an older server with an explicit diagnostic.",
+				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW requires Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic.",
 					strings.Join(models.TagObjectTypes, ", ")),
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.TagObjectTypes...),

@@ -28,7 +28,7 @@ data "gravitino_object_policies" "orders" {
 
 - `metalake` (String) The metalake name.
 - `object_full_name` (String) The full name of the metadata object relative to the metalake, for example 'my_catalog' for a CATALOG or 'my_catalog.my_schema.my_table' for a TABLE. Do not prefix it with the metalake name.
-- `object_type` (String) The metadata object type. One of: CATALOG, SCHEMA, TABLE, FILESET, TOPIC, MODEL, VIEW, FUNCTION. VIEW and FUNCTION require Gravitino >= 1.3.1 and are rejected on an older server with an explicit diagnostic. Columns cannot carry a policy.
+- `object_type` (String) The metadata object type. One of: CATALOG, SCHEMA, TABLE, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, ONTOLOGY, VIEW, FUNCTION. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic. Columns cannot carry a policy.
 
 ### Read-Only
 

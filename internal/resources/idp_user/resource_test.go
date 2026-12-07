@@ -3,6 +3,7 @@ package idp_user
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,13 +24,29 @@ import (
 )
 
 // The JSON literals below are copied verbatim from the `components/examples`
-// section of the Gravitino v1.3.0 IDP spec (docs/open-api/idp/idp.yaml).
+// section of the Gravitino IDP specs: the v1.3.0 document for the endpoints
+// that existed there, and v2.0.0 for the split password endpoint, the enabled
+// flag and the changed field names.
 const (
 	idpAddUserRequestExample        = `{"user": "alice", "password": "Passw0rd-1234"}`
 	idpAddUserResponseExample       = `{"code": 0, "user": {"name": "alice", "groups": []}}`
 	idpUserGetResponseExample       = `{"code": 0, "user": {"name": "alice", "groups": ["engineers"]}}`
 	idpChangePasswordRequestExample = `{"password": "Passw0rd-5678"}`
 	idpUserUpdateResponseExample    = `{"code": 0, "user": {"name": "alice", "groups": ["engineers"]}}`
+
+	// Gravitino 2.0.0 examples.
+	idpAddUserV2RequestExample             = `{"user": "alice", "password": "Passw0rd-1234"}`
+	idpAddDisabledUserV2RequestExample     = `{"user": "alice", "password": "Passw0rd-1234", "enabled": false}`
+	idpAddUserResponseV2Example            = `{"code": 0, "user": {"name": "alice", "enabled": true, "groups": [], "audit": {"creator": "gravitino", "createTime": "2023-12-08T06:41:25.595Z"}}}`
+	idpDisabledUserAddResponseV2Example    = `{"code": 0, "user": {"name": "alice", "enabled": false, "groups": [], "audit": {"creator": "gravitino", "createTime": "2023-12-08T06:41:25.595Z"}}}`
+	idpUserGetResponseV2Example            = `{"code": 0, "user": {"name": "alice", "enabled": true, "groups": ["engineers"], "audit": {"creator": "gravitino", "createTime": "2023-12-08T06:41:25.595Z"}}}`
+	idpDisabledUserGetResponseV2Example    = `{"code": 0, "user": {"name": "alice", "enabled": false, "groups": ["engineers"], "audit": {"creator": "gravitino", "createTime": "2023-12-08T06:41:25.595Z"}}}`
+	idpUserUpdateResponseV2Example         = `{"code": 0, "user": {"name": "alice", "enabled": true, "groups": ["engineers"], "audit": {"creator": "gravitino", "createTime": "2023-12-08T06:41:25.595Z", "lastModifier": "gravitino", "lastModifiedTime": "2023-12-08T07:10:11.123Z"}}}`
+	idpDisabledUserUpdateResponseV2Example = `{"code": 0, "user": {"name": "alice", "enabled": false, "groups": ["engineers"], "audit": {"creator": "gravitino", "createTime": "2023-12-08T06:41:25.595Z", "lastModifier": "gravitino", "lastModifiedTime": "2023-12-08T07:10:11.123Z"}}}`
+	idpChangeUserPasswordV2RequestExample  = `{"newPassword": "Passw0rd-5678"}`
+	idpChangeOwnPasswordV2RequestExample   = `{"newPassword": "Passw0rd-5678", "oldPassword": "Passw0rd-1234"}`
+	idpUpdateUserEnabledRequestExample     = `{"enabled": false}`
+
 	// IdpNotFoundException, operation GET.
 	idpUserNotFoundExample = `{"code": 1003, "type": "NotFoundException", "message": "Failed to operate built-in IdP user [missing-user] operation [GET], reason [IdP user not found: missing-user]"}`
 	// The RemoveResponse payload of the DELETE endpoints.
@@ -47,22 +64,40 @@ func idpUserSchema(t *testing.T, r resource.Resource) schema.Schema {
 	return resp.Schema
 }
 
-// newIdpUserResourceWithServer returns a resource wired to a client pointing at
-// an in-memory Gravitino stand-in.
-func newIdpUserResourceWithServer(t *testing.T, handler http.HandlerFunc) resource.Resource {
+// newIdpUserResourceWithVersion wires a resource to a client that has already
+// detected the given Gravitino version, and delegates every non-version request
+// to handler.
+func newIdpUserResourceWithVersion(t *testing.T, version string, handler http.HandlerFunc) resource.Resource {
 	t.Helper()
 
-	server := httptest.NewServer(handler)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/version" {
+			w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+			_, _ = fmt.Fprintf(w, `{"code":0,"version":{"version":%q}}`, version)
+			return
+		}
+		handler(w, r)
+	}))
 	t.Cleanup(server.Close)
 
 	c, err := client.New(server.URL, nil)
 	if err != nil {
 		t.Fatalf("failed to build client: %v", err)
 	}
+	if err := c.DetectServerVersion(context.Background()); err != nil {
+		t.Fatalf("DetectServerVersion() error = %v", err)
+	}
 
 	r := New()
 	r.(*IdpUserResource).SetClient(c)
 	return r
+}
+
+// newIdpUserResourceWithServer is newIdpUserResourceWithVersion for Gravitino
+// 1.3.0, whose password endpoint and body the pre-2.0.0 tests exercise.
+func newIdpUserResourceWithServer(t *testing.T, handler http.HandlerFunc) resource.Resource {
+	t.Helper()
+	return newIdpUserResourceWithVersion(t, "1.3.0", handler)
 }
 
 func idpUserRaw(t *testing.T, s schema.Schema, model IdpUserResourceModel) tftypes.Value {
@@ -90,8 +125,22 @@ func idpUserState(t *testing.T, state tfsdk.State) IdpUserResourceModel {
 	return model
 }
 
+// idpUserModel returns a model with every attribute set to a known value, so a
+// plan/state comparison only observes the field a test changes.
+func idpUserModel(name, password string, enabled bool) IdpUserResourceModel {
+	return IdpUserResourceModel{
+		ID:          types.StringValue(name),
+		Name:        types.StringValue(name),
+		Password:    types.StringValue(password),
+		OldPassword: types.StringNull(),
+		Enabled:     types.BoolValue(enabled),
+		Groups:      types.SetNull(types.StringType),
+	}
+}
+
 // assertJSONEquals compares two JSON documents structurally, so it also fails
-// when a request carries fields the spec does not define (e.g. `enabled`).
+// when a request carries fields the spec does not define (e.g. `enabled` on
+// Gravitino 1.3.x).
 func assertJSONEquals(t *testing.T, got, want string) {
 	t.Helper()
 
@@ -130,19 +179,32 @@ func TestIdpUserResource_Metadata(t *testing.T) {
 func TestIdpUserResource_Schema(t *testing.T) {
 	s := idpUserSchema(t, New())
 
-	for _, name := range []string{"id", "name", "password", "groups"} {
+	for _, name := range []string{"id", "name", "password", "old_password", "enabled", "groups"} {
 		if _, ok := s.Attributes[name]; !ok {
 			t.Fatalf("missing attribute %s", name)
 		}
 	}
-
-	// IdpUser only carries `name` and `groups`, so an `enabled` attribute could
-	// never be written or read.
-	if _, ok := s.Attributes["enabled"]; ok {
-		t.Error("enabled must not exist: the IDP API has no enable/disable flag")
+	if len(s.Attributes) != 6 {
+		t.Errorf("expected exactly 6 attributes, got %d", len(s.Attributes))
 	}
-	if len(s.Attributes) != 4 {
-		t.Errorf("expected exactly 4 attributes, got %d", len(s.Attributes))
+
+	oldPassword, ok := s.Attributes["old_password"].(schema.StringAttribute)
+	if !ok {
+		t.Fatalf("old_password is not a string attribute: %T", s.Attributes["old_password"])
+	}
+	if !oldPassword.Sensitive {
+		t.Error("old_password must be sensitive")
+	}
+	if !oldPassword.Optional {
+		t.Error("old_password must be optional")
+	}
+
+	enabled, ok := s.Attributes["enabled"].(schema.BoolAttribute)
+	if !ok {
+		t.Fatalf("enabled is not a bool attribute: %T", s.Attributes["enabled"])
+	}
+	if !enabled.Optional || !enabled.Computed {
+		t.Errorf("enabled must be optional and computed, got optional=%t computed=%t", enabled.Optional, enabled.Computed)
 	}
 }
 
@@ -166,10 +228,12 @@ func TestIdpUserResource_Create(t *testing.T) {
 	ctx := context.Background()
 	s := idpUserSchema(t, r)
 	plan := IdpUserResourceModel{
-		ID:       types.StringNull(),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-1234"),
-		Groups:   types.SetNull(types.StringType),
+		ID:          types.StringNull(),
+		Name:        types.StringValue("alice"),
+		Password:    types.StringValue("Passw0rd-1234"),
+		OldPassword: types.StringNull(),
+		Enabled:     types.BoolNull(),
+		Groups:      types.SetNull(types.StringType),
 	}
 
 	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
@@ -184,6 +248,7 @@ func TestIdpUserResource_Create(t *testing.T) {
 	if gotPath != "/api/idp/users" {
 		t.Errorf("expected path /api/idp/users, got %s", gotPath)
 	}
+	// Gravitino 1.3.x does not define `enabled`, so the create must not send it.
 	assertJSONEquals(t, gotBody, idpAddUserRequestExample)
 
 	state := idpUserState(t, resp.State)
@@ -196,11 +261,88 @@ func TestIdpUserResource_Create(t *testing.T) {
 	if state.Password.ValueString() != "Passw0rd-1234" {
 		t.Errorf("password must be kept in state, got %q", state.Password.ValueString())
 	}
+	if state.Enabled.IsNull() || state.Enabled.IsUnknown() || !state.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want the 1.3.x default true as a known value", state.Enabled)
+	}
 	if state.Groups.IsNull() || state.Groups.IsUnknown() {
 		t.Fatalf("groups must be a known set, got %v", state.Groups)
 	}
 	if n := len(state.Groups.Elements()); n != 0 {
 		t.Errorf("expected 0 groups, got %d", n)
+	}
+}
+
+// TestIdpUserResource_CreateOn200SendsEnabled asserts the 2.0.0 create sends
+// the enabled flag and stores the value the server reports.
+func TestIdpUserResource_CreateOn200SendsEnabled(t *testing.T) {
+	var gotBody string
+
+	r := newIdpUserResourceWithVersion(t, "2.0.0", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpDisabledUserAddResponseV2Example))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+	plan := IdpUserResourceModel{
+		ID:          types.StringNull(),
+		Name:        types.StringValue("alice"),
+		Password:    types.StringValue("Passw0rd-1234"),
+		OldPassword: types.StringNull(),
+		Enabled:     types.BoolValue(false),
+		Groups:      types.SetNull(types.StringType),
+	}
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+
+	assertJSONEquals(t, gotBody, idpAddDisabledUserV2RequestExample)
+
+	state := idpUserState(t, resp.State)
+	if state.Enabled.IsNull() || state.Enabled.IsUnknown() || state.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want a known false", state.Enabled)
+	}
+}
+
+// TestIdpUserResource_CreateOn200WithoutEnabledOmitsIt keeps the server default
+// authoritative when the attribute is not configured.
+func TestIdpUserResource_CreateOn200WithoutEnabledOmitsIt(t *testing.T) {
+	var gotBody string
+
+	r := newIdpUserResourceWithVersion(t, "2.0.0", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpAddUserResponseV2Example))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+	plan := IdpUserResourceModel{
+		ID:          types.StringNull(),
+		Name:        types.StringValue("alice"),
+		Password:    types.StringValue("Passw0rd-1234"),
+		OldPassword: types.StringNull(),
+		Enabled:     types.BoolUnknown(),
+		Groups:      types.SetNull(types.StringType),
+	}
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+
+	assertJSONEquals(t, gotBody, idpAddUserV2RequestExample)
+
+	state := idpUserState(t, resp.State)
+	if state.Enabled.IsNull() || state.Enabled.IsUnknown() || !state.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want the server's known true", state.Enabled)
 	}
 }
 
@@ -232,10 +374,12 @@ func TestIdpUserResource_CreateRejectsServerBefore130(t *testing.T) {
 	ctx := context.Background()
 	s := idpUserSchema(t, r)
 	plan := IdpUserResourceModel{
-		ID:       types.StringNull(),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-1234"),
-		Groups:   types.SetNull(types.StringType),
+		ID:          types.StringNull(),
+		Name:        types.StringValue("alice"),
+		Password:    types.StringValue("Passw0rd-1234"),
+		OldPassword: types.StringNull(),
+		Enabled:     types.BoolNull(),
+		Groups:      types.SetNull(types.StringType),
 	}
 
 	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
@@ -253,6 +397,77 @@ func TestIdpUserResource_CreateRejectsServerBefore130(t *testing.T) {
 	}
 }
 
+// TestIdpUserResource_CreateRejectsEnabledOn130 asserts an explicit false is
+// refused with a 2.0.0 diagnostic instead of being silently ignored.
+func TestIdpUserResource_CreateRejectsEnabledOn130(t *testing.T) {
+	var requests []string
+	r := newIdpUserResourceWithVersion(t, "1.3.0", func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpAddUserResponseExample))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+	plan := IdpUserResourceModel{
+		ID:          types.StringNull(),
+		Name:        types.StringValue("alice"),
+		Password:    types.StringValue("Passw0rd-1234"),
+		OldPassword: types.StringNull(),
+		Enabled:     types.BoolValue(false),
+		Groups:      types.SetNull(types.StringType),
+	}
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)}}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic")
+	}
+	detail := resp.Diagnostics[0].Summary() + ": " + resp.Diagnostics[0].Detail()
+	for _, want := range []string{"2.0.0", "1.3.0"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("diagnostics must mention %q, got: %s", want, detail)
+		}
+	}
+	if len(requests) != 0 {
+		t.Errorf("the create must not reach the API, got requests %v", requests)
+	}
+}
+
+// TestIdpUserResource_CreateRejectsOldPasswordOn130 covers the other 2.0.0-only
+// attribute.
+func TestIdpUserResource_CreateRejectsOldPasswordOn130(t *testing.T) {
+	var requests []string
+	r := newIdpUserResourceWithVersion(t, "1.3.0", func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpAddUserResponseExample))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+	plan := IdpUserResourceModel{
+		ID:          types.StringNull(),
+		Name:        types.StringValue("alice"),
+		Password:    types.StringValue("Passw0rd-5678"),
+		OldPassword: types.StringValue("Passw0rd-1234"),
+		Enabled:     types.BoolNull(),
+		Groups:      types.SetNull(types.StringType),
+	}
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)}}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic")
+	}
+	if !strings.Contains(resp.Diagnostics[0].Detail(), "2.0.0") {
+		t.Errorf("diagnostics = %v, want Gravitino 2.0.0", resp.Diagnostics)
+	}
+	if len(requests) != 0 {
+		t.Errorf("the create must not reach the API, got requests %v", requests)
+	}
+}
+
 func TestIdpUserResource_Read(t *testing.T) {
 	var gotPath string
 
@@ -264,12 +479,7 @@ func TestIdpUserResource_Read(t *testing.T) {
 
 	ctx := context.Background()
 	s := idpUserSchema(t, r)
-	state := IdpUserResourceModel{
-		ID:       types.StringValue("alice"),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-1234"),
-		Groups:   types.SetNull(types.StringType),
-	}
+	state := idpUserModel("alice", "Passw0rd-1234", true)
 
 	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s}}
 	r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)}}, resp)
@@ -291,6 +501,33 @@ func TestIdpUserResource_Read(t *testing.T) {
 	}
 	if got.Password.ValueString() != "Passw0rd-1234" {
 		t.Errorf("password must be preserved by Read, got %q", got.Password.ValueString())
+	}
+	// The 1.3.x response has no enabled field; every user there is enabled.
+	if got.Enabled.IsNull() || got.Enabled.IsUnknown() || !got.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want the 1.3.x default true", got.Enabled)
+	}
+}
+
+// TestIdpUserResource_ReadOn200ReadsEnabled asserts the 2.0.0 flag is stored.
+func TestIdpUserResource_ReadOn200ReadsEnabled(t *testing.T) {
+	r := newIdpUserResourceWithVersion(t, "2.0.0", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpDisabledUserGetResponseV2Example))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+	state := idpUserModel("alice", "Passw0rd-1234", true)
+
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s}}
+	r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+
+	got := idpUserState(t, resp.State)
+	if got.Enabled.IsNull() || got.Enabled.IsUnknown() || got.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want a known false from the 2.0.0 response", got.Enabled)
 	}
 }
 
@@ -323,12 +560,7 @@ func TestIdpUserResource_ReadNotFound(t *testing.T) {
 
 			ctx := context.Background()
 			s := idpUserSchema(t, r)
-			state := IdpUserResourceModel{
-				ID:       types.StringValue("missing-user"),
-				Name:     types.StringValue("missing-user"),
-				Password: types.StringValue("Passw0rd-1234"),
-				Groups:   types.SetNull(types.StringType),
-			}
+			state := idpUserModel("missing-user", "Passw0rd-1234", true)
 
 			resp := &resource.ReadResponse{State: tfsdk.State{Schema: s}}
 			r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)}}, resp)
@@ -343,6 +575,8 @@ func TestIdpUserResource_ReadNotFound(t *testing.T) {
 	}
 }
 
+// TestIdpUserResource_UpdateChangesPassword covers the Gravitino 1.3.x body:
+// PUT /idp/users/{user} with `password`.
 func TestIdpUserResource_UpdateChangesPassword(t *testing.T) {
 	var (
 		gotMethod string
@@ -363,18 +597,8 @@ func TestIdpUserResource_UpdateChangesPassword(t *testing.T) {
 	ctx := context.Background()
 	s := idpUserSchema(t, r)
 
-	state := IdpUserResourceModel{
-		ID:       types.StringValue("alice"),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-1234"),
-		Groups:   types.SetNull(types.StringType),
-	}
-	plan := IdpUserResourceModel{
-		ID:       types.StringValue("alice"),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-5678"),
-		Groups:   types.SetNull(types.StringType),
-	}
+	state := idpUserModel("alice", "Passw0rd-1234", true)
+	plan := idpUserModel("alice", "Passw0rd-5678", true)
 
 	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
 	r.Update(ctx, resource.UpdateRequest{
@@ -404,6 +628,209 @@ func TestIdpUserResource_UpdateChangesPassword(t *testing.T) {
 	}
 }
 
+// TestIdpUserResource_UpdateChangesPasswordOn200 covers the Gravitino 2.0.0
+// endpoint: PUT /idp/users/{user}/password with `newPassword`.
+func TestIdpUserResource_UpdateChangesPasswordOn200(t *testing.T) {
+	var (
+		gotMethod string
+		gotPath   string
+		gotBody   string
+	)
+
+	r := newIdpUserResourceWithVersion(t, "2.0.0", func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpUserUpdateResponseV2Example))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+
+	state := idpUserModel("alice", "Passw0rd-1234", true)
+	plan := idpUserModel("alice", "Passw0rd-5678", true)
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+
+	if gotMethod != http.MethodPut {
+		t.Errorf("expected PUT, got %s", gotMethod)
+	}
+	if gotPath != "/api/idp/users/alice/password" {
+		t.Errorf("expected path /api/idp/users/alice/password, got %s", gotPath)
+	}
+	assertJSONEquals(t, gotBody, idpChangeUserPasswordV2RequestExample)
+
+	got := idpUserState(t, resp.State)
+	if got.Password.ValueString() != "Passw0rd-5678" {
+		t.Errorf("password = %q, want Passw0rd-5678", got.Password.ValueString())
+	}
+}
+
+// TestIdpUserResource_UpdateSelfServicePasswordSendsOldPassword covers the
+// oldPassword a non-admin user passes when changing their own password.
+func TestIdpUserResource_UpdateSelfServicePasswordSendsOldPassword(t *testing.T) {
+	var gotBody string
+
+	r := newIdpUserResourceWithVersion(t, "2.0.0", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpUserUpdateResponseV2Example))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+
+	state := idpUserModel("alice", "Passw0rd-1234", true)
+	plan := idpUserModel("alice", "Passw0rd-5678", true)
+	plan.OldPassword = types.StringValue("Passw0rd-1234")
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+
+	assertJSONEquals(t, gotBody, idpChangeOwnPasswordV2RequestExample)
+
+	got := idpUserState(t, resp.State)
+	if got.OldPassword.ValueString() != "Passw0rd-1234" {
+		t.Errorf("old_password = %q, want it kept in state", got.OldPassword.ValueString())
+	}
+}
+
+// TestIdpUserResource_UpdateRejectsOldPasswordOn130 asserts the self-service
+// field is refused with a version diagnostic on Gravitino 1.3.x.
+func TestIdpUserResource_UpdateRejectsOldPasswordOn130(t *testing.T) {
+	var called bool
+
+	r := newIdpUserResourceWithServer(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"code": 1001, "type": "RuntimeException", "message": "must not be called"}`))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+
+	state := idpUserModel("alice", "Passw0rd-1234", true)
+	plan := idpUserModel("alice", "Passw0rd-5678", true)
+	plan.OldPassword = types.StringValue("Passw0rd-1234")
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)},
+	}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic")
+	}
+	detail := resp.Diagnostics[0].Summary() + ": " + resp.Diagnostics[0].Detail()
+	for _, want := range []string{"2.0.0", "1.3.0"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("diagnostics must mention %q, got: %s", want, detail)
+		}
+	}
+	if called {
+		t.Error("the update must not reach the API")
+	}
+}
+
+// TestIdpUserResource_UpdateEnabledOn200 toggles the flag through
+// PUT /idp/users/{user}/enabled.
+func TestIdpUserResource_UpdateEnabledOn200(t *testing.T) {
+	var (
+		gotMethod string
+		gotPath   string
+		gotBody   string
+	)
+
+	r := newIdpUserResourceWithVersion(t, "2.0.0", func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		body, _ := io.ReadAll(r.Body)
+		gotBody = string(body)
+
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(idpDisabledUserUpdateResponseV2Example))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+
+	state := idpUserModel("alice", "Passw0rd-1234", true)
+	plan := idpUserModel("alice", "Passw0rd-1234", false)
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+
+	if gotMethod != http.MethodPut {
+		t.Errorf("expected PUT, got %s", gotMethod)
+	}
+	if gotPath != "/api/idp/users/alice/enabled" {
+		t.Errorf("expected path /api/idp/users/alice/enabled, got %s", gotPath)
+	}
+	assertJSONEquals(t, gotBody, idpUpdateUserEnabledRequestExample)
+
+	got := idpUserState(t, resp.State)
+	if got.Enabled.IsNull() || got.Enabled.IsUnknown() || got.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want a known false", got.Enabled)
+	}
+}
+
+// TestIdpUserResource_UpdateEnabledRejectsOn130 asserts the flag cannot be
+// toggled on an older server.
+func TestIdpUserResource_UpdateEnabledRejectsOn130(t *testing.T) {
+	var called bool
+
+	r := newIdpUserResourceWithServer(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"code": 1001, "type": "RuntimeException", "message": "must not be called"}`))
+	})
+
+	ctx := context.Background()
+	s := idpUserSchema(t, r)
+
+	state := idpUserModel("alice", "Passw0rd-1234", true)
+	plan := idpUserModel("alice", "Passw0rd-1234", false)
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: idpUserRaw(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)},
+	}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic")
+	}
+	if !strings.Contains(resp.Diagnostics[0].Detail(), "2.0.0") {
+		t.Errorf("diagnostics = %v, want Gravitino 2.0.0", resp.Diagnostics)
+	}
+	if called {
+		t.Error("the update must not reach the API")
+	}
+}
+
 func TestIdpUserResource_UpdateWithoutPasswordChange(t *testing.T) {
 	var called bool
 
@@ -416,12 +843,7 @@ func TestIdpUserResource_UpdateWithoutPasswordChange(t *testing.T) {
 	ctx := context.Background()
 	s := idpUserSchema(t, r)
 
-	state := IdpUserResourceModel{
-		ID:       types.StringValue("alice"),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-1234"),
-		Groups:   types.SetNull(types.StringType),
-	}
+	state := idpUserModel("alice", "Passw0rd-1234", true)
 
 	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
 	r.Update(ctx, resource.UpdateRequest{
@@ -432,7 +854,7 @@ func TestIdpUserResource_UpdateWithoutPasswordChange(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
 	}
 	if called {
-		t.Error("an unchanged password must not trigger a request")
+		t.Error("unchanged attributes must not trigger a request")
 	}
 }
 
@@ -451,12 +873,7 @@ func TestIdpUserResource_Delete(t *testing.T) {
 
 	ctx := context.Background()
 	s := idpUserSchema(t, r)
-	state := IdpUserResourceModel{
-		ID:       types.StringValue("alice"),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-1234"),
-		Groups:   types.SetNull(types.StringType),
-	}
+	state := idpUserModel("alice", "Passw0rd-1234", true)
 
 	resp := &resource.DeleteResponse{State: tfsdk.State{Schema: s}}
 	r.Delete(ctx, resource.DeleteRequest{State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)}}, resp)
@@ -481,12 +898,7 @@ func TestIdpUserResource_DeleteNotFoundIsSuccess(t *testing.T) {
 
 	ctx := context.Background()
 	s := idpUserSchema(t, r)
-	state := IdpUserResourceModel{
-		ID:       types.StringValue("alice"),
-		Name:     types.StringValue("alice"),
-		Password: types.StringValue("Passw0rd-1234"),
-		Groups:   types.SetNull(types.StringType),
-	}
+	state := idpUserModel("alice", "Passw0rd-1234", true)
 
 	resp := &resource.DeleteResponse{State: tfsdk.State{Schema: s}}
 	r.Delete(ctx, resource.DeleteRequest{State: tfsdk.State{Schema: s, Raw: idpUserRaw(t, s, state)}}, resp)
@@ -502,10 +914,12 @@ func TestIdpUserResource_ImportState(t *testing.T) {
 	s := idpUserSchema(t, New())
 
 	nullRaw := idpUserRaw(t, s, IdpUserResourceModel{
-		ID:       types.StringNull(),
-		Name:     types.StringNull(),
-		Password: types.StringNull(),
-		Groups:   types.SetNull(types.StringType),
+		ID:          types.StringNull(),
+		Name:        types.StringNull(),
+		Password:    types.StringNull(),
+		OldPassword: types.StringNull(),
+		Enabled:     types.BoolNull(),
+		Groups:      types.SetNull(types.StringType),
 	})
 	resp := &resource.ImportStateResponse{State: tfsdk.State{Schema: s, Raw: nullRaw}}
 	r.ImportState(ctx, resource.ImportStateRequest{ID: "alice"}, resp)
@@ -531,10 +945,12 @@ func TestIdpUserResource_ImportState_Invalid(t *testing.T) {
 			s := idpUserSchema(t, New())
 
 			nullRaw := idpUserRaw(t, s, IdpUserResourceModel{
-				ID:       types.StringNull(),
-				Name:     types.StringNull(),
-				Password: types.StringNull(),
-				Groups:   types.SetNull(types.StringType),
+				ID:          types.StringNull(),
+				Name:        types.StringNull(),
+				Password:    types.StringNull(),
+				OldPassword: types.StringNull(),
+				Enabled:     types.BoolNull(),
+				Groups:      types.SetNull(types.StringType),
 			})
 			resp := &resource.ImportStateResponse{State: tfsdk.State{Schema: s, Raw: nullRaw}}
 			r.ImportState(ctx, resource.ImportStateRequest{ID: id}, resp)
@@ -577,5 +993,59 @@ func TestIdpUserDTOsMatchSpec(t *testing.T) {
 	}
 	if getResponse.User.Name != "alice" || len(getResponse.User.Groups) != 1 || getResponse.User.Groups[0] != "engineers" {
 		t.Errorf("unexpected IdpUserGetResponse: %+v", getResponse)
+	}
+}
+
+// TestIdpUserDTOsMatchV2Spec guards the Gravitino 2.0.0 DTOs against the v2
+// spec examples: the renamed password fields, the enabled body and the enabled
+// flag on IdpUser.
+func TestIdpUserDTOsMatchV2Spec(t *testing.T) {
+	var ownChange models.IdpChangePasswordV2Request
+	if err := json.Unmarshal([]byte(idpChangeOwnPasswordV2RequestExample), &ownChange); err != nil {
+		t.Fatalf("failed to decode ChangeOwnUserPasswordRequest example: %v", err)
+	}
+	if ownChange.NewPassword != "Passw0rd-5678" || ownChange.OldPassword != "Passw0rd-1234" {
+		t.Errorf("unexpected ChangePasswordRequest (own): %+v", ownChange)
+	}
+
+	var adminReset models.IdpChangePasswordV2Request
+	if err := json.Unmarshal([]byte(idpChangeUserPasswordV2RequestExample), &adminReset); err != nil {
+		t.Fatalf("failed to decode ChangeUserPasswordRequest example: %v", err)
+	}
+	if adminReset.NewPassword != "Passw0rd-5678" || adminReset.OldPassword != "" {
+		t.Errorf("unexpected ChangePasswordRequest (service admin): %+v", adminReset)
+	}
+
+	var enabledRequest models.IdpUpdateUserEnabledRequest
+	if err := json.Unmarshal([]byte(idpUpdateUserEnabledRequestExample), &enabledRequest); err != nil {
+		t.Fatalf("failed to decode UpdateUserEnabledRequest example: %v", err)
+	}
+	if enabledRequest.Enabled {
+		t.Errorf("unexpected UpdateUserEnabledRequest: %+v", enabledRequest)
+	}
+
+	var getResponse models.IdpUserResponse
+	if err := json.Unmarshal([]byte(idpUserGetResponseV2Example), &getResponse); err != nil {
+		t.Fatalf("failed to decode IdpUserGetResponse (2.0.0) example: %v", err)
+	}
+	if getResponse.User.Name != "alice" || !getResponse.User.IsEnabled() {
+		t.Errorf("unexpected IdpUserGetResponse (2.0.0): %+v", getResponse)
+	}
+
+	var disabledResponse models.IdpUserResponse
+	if err := json.Unmarshal([]byte(idpDisabledUserGetResponseV2Example), &disabledResponse); err != nil {
+		t.Fatalf("failed to decode the disabled IdpUserGetResponse example: %v", err)
+	}
+	if disabledResponse.User.IsEnabled() {
+		t.Errorf("unexpected disabled IdpUserGetResponse: %+v", disabledResponse)
+	}
+
+	// A v1.3.x response has no enabled field; it must mean "enabled".
+	var legacyResponse models.IdpUserResponse
+	if err := json.Unmarshal([]byte(idpUserGetResponseExample), &legacyResponse); err != nil {
+		t.Fatalf("failed to decode the 1.3.x IdpUserGetResponse example: %v", err)
+	}
+	if legacyResponse.User.Enabled != nil || !legacyResponse.User.IsEnabled() {
+		t.Errorf("a missing enabled flag must default to true, got %+v", legacyResponse.User)
 	}
 }

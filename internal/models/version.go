@@ -37,12 +37,25 @@ func ServerVersionAtLeast(version string, major, minor, patch int) bool {
 	return parsed[2] >= patch
 }
 
-// ObjectTypeRequiresGravitino131 reports whether a statistics/credentials
-// `metadataObjectType` value only exists from Gravitino 1.3.1 on: VIEW and
-// FUNCTION were added to the v1.3.0 enum (which stops at ROLE) in v1.3.1.
+// ObjectTypeRequiresGravitino131 reports whether a `metadataObjectType` value
+// only exists from Gravitino 1.3.1 on: VIEW and FUNCTION were added to the
+// v1.3.0 enum (which stops at ROLE) in v1.3.1.
 func ObjectTypeRequiresGravitino131(objectType string) bool {
 	switch CanonicalObjectType(objectType) {
 	case ObjectTypeView, ObjectTypeFunction:
+		return true
+	default:
+		return false
+	}
+}
+
+// ObjectTypeRequiresGravitino200 reports whether a `metadataObjectType` value
+// only exists from Gravitino 2.0.0 on: SEMANTIC_MODEL and ONTOLOGY were added
+// to the shared openapi.yaml enum, and DOMAIN, GLOSSARY_TERM and
+// KNOWLEDGE_BASE_ARTICLE to the owners.yaml enum, in v2.0.0.
+func ObjectTypeRequiresGravitino200(objectType string) bool {
+	switch CanonicalObjectType(objectType) {
+	case ObjectTypeSemanticModel, ObjectTypeOntology, ObjectTypeDomain, ObjectTypeGlossaryTerm, ObjectTypeKnowledgeBaseArticle:
 		return true
 	default:
 		return false

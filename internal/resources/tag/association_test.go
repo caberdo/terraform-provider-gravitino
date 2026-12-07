@@ -702,6 +702,58 @@ func TestTagAssociationResource_Update_ValueChangeRemovesThenAdds(t *testing.T) 
 	}
 }
 
+// SEMANTIC_MODEL and ONTOLOGY join the shared metadataObjectType enum in
+// Gravitino 2.0.0. The association resource must reject them before calling the
+// endpoint on an older server and accept them on 2.0.0.
+func TestTagAssociationResource_Create_GatesGravitino200ObjectTypes(t *testing.T) {
+	for _, tc := range []struct {
+		version   string
+		wantError bool
+	}{
+		{"1.3.1", true},
+		{"2.0.0", false},
+	} {
+		for _, objectType := range []string{"SEMANTIC_MODEL", "ONTOLOGY"} {
+			t.Run(tc.version+"/"+objectType, func(t *testing.T) {
+				rec := &associationRecorder{}
+				r := newTagAssociation(t, rec, func(w http.ResponseWriter, req *http.Request) {
+					if req.URL.Path == "/api/version" {
+						fmt.Fprintf(w, `{"code":0,"version":{"version":%q}}`, tc.version)
+						return
+					}
+					fmt.Fprint(w, specTagAssociationNames)
+				})
+
+				s := tagAssociationSchema(t)
+				plan := tagAssociationModel(t, objectType, "sales.semantic_model", "my_tag1")
+
+				resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+				r.Create(context.Background(), resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tagAssociationValue(t, s, plan)}}, resp)
+
+				if tc.wantError {
+					if !resp.Diagnostics.HasError() {
+						t.Fatal("expected a version diagnostic")
+					}
+					if n := rec.count(http.MethodPost); n != 0 {
+						t.Errorf("the association endpoint must not be called, got %d POSTs", n)
+					}
+					if !diagnosticContains(resp.Diagnostics, "requires Gravitino 2.0.0") {
+						t.Errorf("diagnostics = %v, want the required version named", resp.Diagnostics)
+					}
+					return
+				}
+
+				if resp.Diagnostics.HasError() {
+					t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+				}
+				if n := rec.count(http.MethodPost); n != 1 {
+					t.Errorf("expected one association POST on 2.0.0, got %d", n)
+				}
+			})
+		}
+	}
+}
+
 // Adding one value-bearing entry next to untouched name-only tags travels in one
 // v2 request.
 func TestTagAssociationResource_Update_AddsValueBearingTag(t *testing.T) {

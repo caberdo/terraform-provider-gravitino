@@ -36,11 +36,11 @@ graph LR
 |---|---|---|
 | Process start | `main.go` | `providerserver.Serve` with `Address = registry.terraform.io/caberdo/gravitino`; `-debug` attaches a debugger. `version` is injected by GoReleaser (`-X main.version=…`) and is `dev` in a local build. |
 | Provider identity | `internal/provider/provider.go` `Metadata` | `TypeName = "gravitino"`, version from the binary. |
-| Schema | `internal/provider/provider.go` `Schema` | Thirteen optional attributes: `uri`, `auth`, `username`, `password`, `oauth_token`, `oauth_client_id`, `oauth_client_secret`, `oauth_server_uri`, `oauth_token_path`, `oauth_scope`, `kerberos_principal`, `kerberos_keytab`, `kerberos_use_ticket_cache`. `auth` is validated with `stringvalidator.OneOf("simple", "basic", "oauth", "kerberos", "none")`; four attributes are `Sensitive`. |
-| Configure | `internal/provider/provider.go` `Configure` | Each attribute falls back to its `GRAVITINO_*` environment variable; an empty `uri` fails with an explicit diagnostic on `path.Root("uri")`; `buildAuthProvider` maps `auth` to an `auth.AuthProvider`; `client.New` builds the client; `DetectServerVersion` is called once, best effort; the same `*client.Client` is handed to `resp.ResourceData` and `resp.DataSourceData`. The URI is never logged. |
+| Schema | `internal/provider/provider.go` `Schema` | Fourteen optional attributes: `uri`, `auth`, `username`, `password`, `oauth_token`, `oauth_client_id`, `oauth_client_secret`, `oauth_server_uri`, `oauth_token_path`, `oauth_scope`, `kerberos_principal`, `kerberos_keytab`, `kerberos_use_ticket_cache`, `active_roles`. `auth` is validated with `stringvalidator.OneOf("simple", "basic", "oauth", "kerberos", "none")`; four attributes are `Sensitive`. |
+| Configure | `internal/provider/provider.go` `Configure` | Each attribute falls back to its `GRAVITINO_*` environment variable; an empty `uri` fails with an explicit diagnostic on `path.Root("uri")`; `buildAuthProvider` maps `auth` to an `auth.AuthProvider`; `client.New` builds the client and, when `active_roles` is set, receives the `X-Gravitino-Active-Roles` header it sends on every request; `DetectServerVersion` is called once, best effort; `active_roles` then resolves the version again and fails closed below 2.0.0; the same `*client.Client` is handed to `resp.ResourceData` and `resp.DataSourceData`. The URI is never logged. |
 | Registration | `internal/provider/provider.go` `DataSources()` / `Resources()` | 55 and 25 constructors, one per line in those two lists (`ls docs/data-sources \| wc -l`, `ls docs/resources \| wc -l`). Each lives in its own package under `internal/`, so a resource's schema, state mapping and tests travel together. |
 
-## The client (`internal/client`, 34 Go files)
+## The client (`internal/client`, 35 Go files)
 
 `client.Client` is the only runtime state a resource or data source gets:
 
@@ -49,6 +49,7 @@ type Client struct {
     baseURL      string
     httpClient   *http.Client
     authProvider auth.AuthProvider
+    headers      http.Header
     timeout      time.Duration
     userAgent    string
     retry        retryPolicy
@@ -65,7 +66,9 @@ type Client struct {
   `http.DefaultTransport`.
 * `doRequest` is the single mediated path to the server: it prefixes `baseURL + "/api"`, sends
   `Accept: application/vnd.gravitino.v1+json`, `User-Agent` and
-  `Content-Type: application/json`, and asks the auth provider for the header pair to set. The
+  `Content-Type: application/json`, copies the fixed Gravitino headers the client was built with
+  (`X-Gravitino-Active-Roles`, see `WithActiveRoles`), and asks the auth provider for the header
+  pair to set. The
   marshalled body is re-read for every attempt, so a retry is a complete request rather than a
   replay of a consumed reader.
 * `Get`, `Put`, `Patch`, `Delete` and `PostIdempotent` are retryable; `Post` is not, so a create is
@@ -172,7 +175,7 @@ Six gate shapes are in use, and the difference between them is deliberate:
 | Fail closed, short-circuiting | `CheckMetadataObjectTypeSupported`, `CheckPolicyObjectTypesSupported`, `CheckIndexesSupported` | rejected | Return without a version lookup unless the value itself is 1.3.1-only (`models.ObjectTypeRequiresGravitino131`, `models.IndexTypeRequiresGravitino131`), then reject when the version cannot be resolved. |
 | Permissive | `AtLeast`, `SupportsExternalType` (used by `CheckExternalTypesSupported` / `CheckFunctionExternalTypesSupported`) | treated as current | An external data type is the only signal the provider has; a blocked version endpoint must not remove the ability to manage such a column. An explicit diagnostic is still produced when the detected version predates 1.3.1. |
 | Fail open on the endpoint's own answer | `gravitino_iceberg_rest_service` | calls the 1.3.1-only endpoint, maps its 404 to the version diagnostic | Used only where the endpoint response is itself authoritative. |
-| Resolve then fail closed | `gravitino_catalog_connection_test` | rejected for the existing-catalog variant only | The proposed-configuration variant works on 1.3.0. |
+| Resolve then fail closed | `gravitino_catalog_connection_test`, the provider `active_roles` argument | rejected for the existing-catalog variant only; rejected for `active_roles` | The proposed-configuration variant works on 1.3.0. `active_roles` must not be silently dropped on an older server, because the operator asked for a narrowing that would not happen. |
 
 A restricted value always fails with a diagnostic naming the required version, never with the
 server's opaque `400`, and the restriction is repeated in the schema description of every affected

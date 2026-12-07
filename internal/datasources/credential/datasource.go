@@ -64,7 +64,7 @@ func (d *CredentialsDataSource) Schema(_ context.Context, _ datasource.SchemaReq
 			},
 			"resource_type": schema.StringAttribute{
 				Required:    true,
-				Description: "The metadata object type (METALAKE, CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, ROLE). VIEW and FUNCTION require Gravitino 1.3.1 or newer.",
+				Description: "The metadata object type (METALAKE, CATALOG, SCHEMA, TABLE, VIEW, SEMANTIC_MODEL, ONTOLOGY, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, ROLE). VIEW and FUNCTION require Gravitino 1.3.1 or newer and SEMANTIC_MODEL and ONTOLOGY require Gravitino 2.0.0 or newer.",
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.CredentialObjectTypes...),
 				},

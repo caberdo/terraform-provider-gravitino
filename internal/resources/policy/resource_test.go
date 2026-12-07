@@ -524,6 +524,94 @@ func TestPolicyResource_CreateSendsViewAndFunctionOn131(t *testing.T) {
 	}
 }
 
+// TestPolicyResource_CreateGatesGravitino200ObjectTypes proves SEMANTIC_MODEL
+// and ONTOLOGY are rejected on 1.3.1 with a diagnostic naming 2.0.0 and reach
+// the create body on 2.0.0.
+func TestPolicyResource_CreateGatesGravitino200ObjectTypes(t *testing.T) {
+	const response = `{
+  "code": 0,
+  "policy": {
+    "name": "my_policy1",
+    "comment": "This is a test policy",
+    "policyType": "custom",
+    "enabled": false,
+    "content": {
+      "customRules": {"rule1": 123},
+      "supportedObjectTypes": ["SEMANTIC_MODEL", "ONTOLOGY"],
+      "properties": {"key1": "value1"}
+    },
+    "inherited": null,
+    "audit": {"creator": "anonymous", "createTime": "2025-08-04T10:29:23.463Z"}
+  }
+}`
+
+	for _, tc := range []struct {
+		version   string
+		wantError bool
+	}{
+		{"1.3.1", true},
+		{"2.0.0", false},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			ctx := context.Background()
+			s := policySchema(t)
+
+			policyCalls := 0
+			var rawBody []byte
+			_, r := newServer(t, func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/api/version" {
+					writeServerVersion(w, tc.version)
+					return
+				}
+				policyCalls++
+				rawBody, _ = io.ReadAll(req.Body)
+				w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+				fmt.Fprint(w, response)
+			})
+
+			plan := baseModel()
+			plan.SupportedObjectTypes = allObjectTypesOf("SEMANTIC_MODEL", "ONTOLOGY")
+
+			resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+			r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tfValue(t, ctx, s, plan)}}, resp)
+
+			if tc.wantError {
+				if !resp.Diagnostics.HasError() {
+					t.Fatal("expected a version-gate diagnostic on 1.3.1")
+				}
+				if policyCalls != 0 {
+					t.Fatalf("expected no policy API call when the version gate rejects the plan, got %d", policyCalls)
+				}
+				got := resp.Diagnostics[0].Detail()
+				if !strings.Contains(got, "SEMANTIC_MODEL") || !strings.Contains(got, "ONTOLOGY") || !strings.Contains(got, "Gravitino >= 2.0.0") {
+					t.Fatalf("unexpected diagnostic detail: %q", got)
+				}
+				return
+			}
+
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+			}
+			if policyCalls != 1 {
+				t.Fatalf("expected one policy API call, got %d", policyCalls)
+			}
+			var body struct {
+				Content struct {
+					SupportedObjectTypes []string `json:"supportedObjectTypes"`
+				} `json:"content"`
+			}
+			if err := json.Unmarshal(rawBody, &body); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			gotTypes := append([]string(nil), body.Content.SupportedObjectTypes...)
+			sort.Strings(gotTypes)
+			if len(gotTypes) != 2 || gotTypes[0] != "ONTOLOGY" || gotTypes[1] != "SEMANTIC_MODEL" {
+				t.Fatalf("supportedObjectTypes = %v, want SEMANTIC_MODEL and ONTOLOGY", body.Content.SupportedObjectTypes)
+			}
+		})
+	}
+}
+
 // TestPolicyResource_UpdateRejectsVersionGatedObjectTypes covers the 1.3.0
 // server on the update path: changing supported_object_types to include VIEW is
 // rejected before the PUT is issued.

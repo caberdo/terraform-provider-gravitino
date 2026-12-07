@@ -12,6 +12,7 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/resources/resourceutil"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -66,7 +67,7 @@ func (r *OwnerResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"object_type": schema.StringAttribute{
 				Required:    true,
-				Description: "The metadata object type. One of: METALAKE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE (upper case singular, as required by the API path). Changing it forces a new owner binding: the Gravitino API only has PUT /owners/{type}/{fullName}, it cannot move an owner between objects.",
+				Description: fmt.Sprintf("The metadata object type. One of: %s (upper case singular, as required by the API path). DOMAIN, GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE require Gravitino >= 2.0.0 and are rejected on an older server with an explicit diagnostic. Changing it forces a new owner binding: the Gravitino API only has PUT /owners/{type}/{fullName}, it cannot move an owner between objects.", strings.Join(models.OwnerObjectTypes, ", ")),
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.OwnerObjectTypes...),
 				},
@@ -76,7 +77,7 @@ func (r *OwnerResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"object_full_name": schema.StringAttribute{
 				Required:    true,
-				Description: "The name of the metadata object, relative to the metalake (the API rejects a metalake prefix with HTTP 400 IllegalNamespaceException): METALAKE = the metalake name, CATALOG = the catalog name, SCHEMA = 'catalog.schema', TABLE = 'catalog.schema.table', and likewise for FILESET, TOPIC and ROLE. Changing it forces a new owner binding: the Gravitino API only has PUT /owners/{type}/{fullName}, it cannot move an owner between objects.",
+				Description: "The name of the metadata object, relative to the metalake (the API rejects a metalake prefix with HTTP 400 IllegalNamespaceException): METALAKE = the metalake name, CATALOG = the catalog name, SCHEMA = 'catalog.schema', TABLE = 'catalog.schema.table', and likewise for FILESET and TOPIC. DOMAIN, GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE use their literal name as one path segment; a glossary term name may itself contain dots. Changing it forces a new owner binding: the Gravitino API only has PUT /owners/{type}/{fullName}, it cannot move an owner between objects.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -106,6 +107,17 @@ func (r *OwnerResource) checkOwnerType(ownerType string) error {
 	return r.Client.CheckMinimumVersion(1, 3, 0, "owner_type = GROUP")
 }
 
+// checkObjectType rejects the 2.0.0-only DOMAIN, GLOSSARY_TERM and
+// KNOWLEDGE_BASE_ARTICLE owner object types on an older server before any owner
+// request is sent.
+func (r *OwnerResource) checkObjectType(ctx context.Context, objectType string, diags *diag.Diagnostics) bool {
+	if err := r.Client.CheckMetadataObjectTypeSupported(ctx, objectType); err != nil {
+		diags.AddAttributeError(path.Root("object_type"), "Unsupported object_type value", err.Error())
+		return false
+	}
+	return true
+}
+
 func (r *OwnerResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan OwnerResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -115,6 +127,9 @@ func (r *OwnerResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	if err := r.checkOwnerType(plan.OwnerType.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Gravitino 1.3.0 or newer required for group owners", err.Error())
+		return
+	}
+	if !r.checkObjectType(ctx, plan.ObjectType.ValueString(), &resp.Diagnostics) {
 		return
 	}
 
@@ -198,6 +213,9 @@ func (r *OwnerResource) Update(ctx context.Context, req resource.UpdateRequest, 
 
 	if err := r.checkOwnerType(plan.OwnerType.ValueString()); err != nil {
 		resp.Diagnostics.AddError("Gravitino 1.3.0 or newer required for group owners", err.Error())
+		return
+	}
+	if !r.checkObjectType(ctx, plan.ObjectType.ValueString(), &resp.Diagnostics) {
 		return
 	}
 

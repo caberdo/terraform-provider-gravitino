@@ -221,6 +221,93 @@ func TestOwnerResource_CreateRejectsGroupBefore130(t *testing.T) {
 	}
 }
 
+// TestOwnerResource_CreateRejectsGravitino200ObjectTypes asserts DOMAIN,
+// GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE are refused with a version
+// diagnostic on a 1.3.1 server before the owner is set.
+func TestOwnerResource_CreateRejectsGravitino200ObjectTypes(t *testing.T) {
+	ctx := context.Background()
+	s := ownerSchema(t)
+
+	var ownerRequests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		if r.URL.Path == "/api/version" {
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"1.3.1"}}`))
+			return
+		}
+		ownerRequests++
+		fmt.Fprint(w, `{"code":0,"set":true}`)
+	}))
+	defer server.Close()
+
+	c, err := client.New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("failed to build client: %v", err)
+	}
+
+	r := res.NewOwnerResource()
+	r.(*res.OwnerResource).SetClient(c)
+
+	for _, objectType := range []string{"DOMAIN", "GLOSSARY_TERM", "KNOWLEDGE_BASE_ARTICLE"} {
+		model := baseModel()
+		model.ObjectType = types.StringValue(objectType)
+		model.ObjectFullName = types.StringValue("sales")
+
+		resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+		r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tfValue(t, ctx, s, model)}}, resp)
+		if !resp.Diagnostics.HasError() {
+			t.Fatalf("%s: expected a version diagnostic on 1.3.1", objectType)
+		}
+		first := resp.Diagnostics[0]
+		if !strings.Contains(first.Detail(), objectType) || !strings.Contains(first.Detail(), "Gravitino 2.0.0") || !strings.Contains(first.Detail(), "1.3.1") {
+			t.Errorf("%s: diagnostics = %v, want the object type, Gravitino 2.0.0 and the detected 1.3.1", objectType, resp.Diagnostics)
+		}
+	}
+	if ownerRequests != 0 {
+		t.Errorf("the owner must not be set, got %d requests", ownerRequests)
+	}
+}
+
+// TestOwnerResource_CreateAcceptsGravitino200ObjectTypes proves the same values
+// pass the gate and reach the API on 2.0.0.
+func TestOwnerResource_CreateAcceptsGravitino200ObjectTypes(t *testing.T) {
+	ctx := context.Background()
+	s := ownerSchema(t)
+
+	var requestPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		if r.URL.Path == "/api/version" {
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"2.0.0"}}`))
+			return
+		}
+		requestPath = r.URL.Path
+		fmt.Fprint(w, `{"code":0,"set":true}`)
+	}))
+	defer server.Close()
+
+	c, err := client.New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("failed to build client: %v", err)
+	}
+
+	r := res.NewOwnerResource()
+	r.(*res.OwnerResource).SetClient(c)
+
+	model := baseModel()
+	model.ObjectType = types.StringValue("DOMAIN")
+	model.ObjectFullName = types.StringValue("sales")
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tfValue(t, ctx, s, model)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+	if want := "/api/metalakes/authz_ml/owners/DOMAIN/sales"; requestPath != want {
+		t.Fatalf("expected path %s, got %s", want, requestPath)
+	}
+}
+
 // TestOwnerResource_ReadNormalizesOwnerType covers the empirically measured
 // behaviour that Gravitino answers with a lowercase owner type while the
 // configuration (and the API enum) uses "USER"/"GROUP". Without normalisation

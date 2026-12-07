@@ -67,7 +67,7 @@ All resources also have corresponding data sources (list + get) and documentatio
 ```
 main.go                        # Entry point; serves protocol 6
 internal/
-├── client/                    # 34 files: HTTP client + per-resource REST methods
+├── client/                    # 35 files: HTTP client + per-resource REST methods
 │   ├── client.go              # Core client: doRequest, Get, Post, Put, Delete
 │   ├── auth/                  # 12 files: auth providers (AuthProvider interface)
 │   │   ├── provider.go        # AuthProvider + TransportProvider interfaces
@@ -129,6 +129,7 @@ gates but falls outside the tested window.
 | `PUT /permissions/roles/{role}` (`permissions.yaml`) | `gravitino_role` update of `securable_objects` | rejected; create/read/delete still work | supported | supported | supported | supported | supported |
 | Group owners (`owners.yaml` server behaviour) | `gravitino_owner.owner_type = GROUP` | rejected | rejected | rejected | supported | supported | supported |
 | Function authorization (`roles.yaml`) | `gravitino_role` `type = FUNCTION`, `REGISTER_FUNCTION`/`EXECUTE_FUNCTION`/`MODIFY_FUNCTION` | rejected | rejected | rejected | supported | supported | supported |
+| Active-role assumption (`X-Gravitino-Active-Roles`, `docs/security/access-control.md`) | provider `active_roles` | rejected at Configure: explicit diagnostic | rejected | rejected | rejected | rejected | supported |
 
 ### Gravitino 1.3.0 vs 1.3.1
 
@@ -199,7 +200,9 @@ Six shapes are in use:
   is itself the authoritative signal.
 - `gravitino_catalog_connection_test` resolves the version with `client.ResolveServerVersion` and
   fails closed when the existing-catalog variant is used against a server older than 1.3.1; the
-  proposed-configuration variant works on 1.3.0 as well.
+  proposed-configuration variant works on 1.3.0 as well. The provider `active_roles` argument uses
+  the same resolve-then-fail-closed shape for 2.0.0: silently dropping the header would make a
+  narrowing configuration look effective on a server that ignores it.
 
 Version-restricted API surface therefore follows a **union schema + runtime version gate**: the
 schema validator accepts the union of every supported server version and a `client.Check*` method
@@ -209,7 +212,8 @@ x.y.z" diagnostic instead of the endpoint's opaque 400.
 **Marking restricted fields.** Every attribute, data source or endpoint that needs a newer
 server MUST carry the restriction in its schema description — `Requires Gravitino >= 1.2.0` for the
 functions API, `Requires Gravitino >= 1.3.0` for views, IdP, health, the principal endpoint and
-group owners, `Requires Gravitino >= 1.3.1` for rejected values/endpoints, and `Always false on
+group owners, `Requires Gravitino >= 1.3.1` for rejected values/endpoints, `Requires Gravitino >=
+2.0.0` for active roles, and `Always false on
 Gravitino versions before 1.3.1` for fields the older server simply omits — and MUST fail with a
 diagnostic naming the required version, never an opaque server `400`. A surface a newer release
 removed carries the removal in its schema description instead (for example `Not available on

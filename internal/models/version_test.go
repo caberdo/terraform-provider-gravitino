@@ -37,9 +37,31 @@ func TestObjectTypeRequiresGravitino131(t *testing.T) {
 			t.Errorf("ObjectTypeRequiresGravitino131(%q) = false, want true", objectType)
 		}
 	}
-	for _, objectType := range []string{"TABLE", "COLUMN", "MODEL", "ROLE", "METALAKE", "CATALOG", "SCHEMA", "FILESET", "TOPIC", ""} {
+	for _, objectType := range []string{
+		"TABLE", "COLUMN", "MODEL", "ROLE", "METALAKE", "CATALOG", "SCHEMA", "FILESET", "TOPIC",
+		"SEMANTIC_MODEL", "ONTOLOGY", "DOMAIN", "GLOSSARY_TERM", "KNOWLEDGE_BASE_ARTICLE", "",
+	} {
 		if ObjectTypeRequiresGravitino131(objectType) {
 			t.Errorf("ObjectTypeRequiresGravitino131(%q) = true, want false", objectType)
+		}
+	}
+}
+
+func TestObjectTypeRequiresGravitino200(t *testing.T) {
+	for _, objectType := range []string{
+		"SEMANTIC_MODEL", "ONTOLOGY", "DOMAIN", "GLOSSARY_TERM", "KNOWLEDGE_BASE_ARTICLE",
+		"semantic_model", " ontology ", "domain", " glossary_term ", "knowledge_base_article",
+	} {
+		if !ObjectTypeRequiresGravitino200(objectType) {
+			t.Errorf("ObjectTypeRequiresGravitino200(%q) = false, want true", objectType)
+		}
+	}
+	for _, objectType := range []string{
+		"VIEW", "FUNCTION", "TABLE", "COLUMN", "MODEL", "ROLE", "METALAKE", "CATALOG", "SCHEMA",
+		"FILESET", "TOPIC", "TAG", "POLICY", "JOB_TEMPLATE", "",
+	} {
+		if ObjectTypeRequiresGravitino200(objectType) {
+			t.Errorf("ObjectTypeRequiresGravitino200(%q) = true, want false", objectType)
 		}
 	}
 }
@@ -58,35 +80,64 @@ func TestIndexTypeRequiresGravitino131(t *testing.T) {
 }
 
 // TestStatisticsObjectTypesMatchSpec pins the statistics metadataObjectType
-// enum to the Gravitino v1.3.1 openapi.yaml parameter order.
+// enum to the Gravitino v2.0.0 openapi.yaml parameter order.
 func TestStatisticsObjectTypesMatchSpec(t *testing.T) {
 	want := []string{
-		"METALAKE", "CATALOG", "SCHEMA", "TABLE", "VIEW", "COLUMN",
-		"FILESET", "TOPIC", "MODEL", "FUNCTION", "ROLE",
+		"METALAKE", "CATALOG", "SCHEMA", "TABLE", "VIEW", "SEMANTIC_MODEL", "ONTOLOGY",
+		"COLUMN", "FILESET", "TOPIC", "MODEL", "FUNCTION", "ROLE",
 	}
-	if len(StatisticsObjectTypes) != len(want) {
-		t.Fatalf("StatisticsObjectTypes has %d values, want %d: %v", len(StatisticsObjectTypes), len(want), StatisticsObjectTypes)
-	}
-	for i := range want {
-		if StatisticsObjectTypes[i] != want[i] {
-			t.Errorf("StatisticsObjectTypes[%d] = %q, want %q", i, StatisticsObjectTypes[i], want[i])
-		}
-	}
+	assertStringSlice(t, "StatisticsObjectTypes", StatisticsObjectTypes, want)
 }
 
 // TestCredentialObjectTypesMatchSpec pins the credentials metadataObjectType
-// enum to the Gravitino v1.3.1 openapi.yaml parameter order.
+// enum to the Gravitino v2.0.0 openapi.yaml parameter order.
 func TestCredentialObjectTypesMatchSpec(t *testing.T) {
 	want := []string{
-		"METALAKE", "CATALOG", "SCHEMA", "TABLE", "VIEW", "COLUMN",
-		"FILESET", "TOPIC", "MODEL", "FUNCTION", "ROLE",
+		"METALAKE", "CATALOG", "SCHEMA", "TABLE", "VIEW", "SEMANTIC_MODEL", "ONTOLOGY",
+		"COLUMN", "FILESET", "TOPIC", "MODEL", "FUNCTION", "ROLE",
 	}
-	if len(CredentialObjectTypes) != len(want) {
-		t.Fatalf("CredentialObjectTypes has %d values, want %d: %v", len(CredentialObjectTypes), len(want), CredentialObjectTypes)
+	assertStringSlice(t, "CredentialObjectTypes", CredentialObjectTypes, want)
+}
+
+// TestPolicyObjectTypesMatchSpec pins PolicyObjectTypes to the Gravitino v2.0.0
+// policies.yaml PolicyContentBase.supportedObjectTypes order.
+func TestPolicyObjectTypesMatchSpec(t *testing.T) {
+	want := []string{
+		"CATALOG", "SCHEMA", "TABLE", "FILESET", "TOPIC", "MODEL",
+		"SEMANTIC_MODEL", "ONTOLOGY", "VIEW", "FUNCTION",
+	}
+	assertStringSlice(t, "PolicyObjectTypes", PolicyObjectTypes, want)
+}
+
+// TestTagObjectTypesMatchSpec pins TagObjectTypes to the Gravitino v2.0.0
+// openapi.yaml metadataObjectType order, minus METALAKE and ROLE, which cannot
+// carry a tag.
+func TestTagObjectTypesMatchSpec(t *testing.T) {
+	want := []string{
+		"CATALOG", "SCHEMA", "TABLE", "VIEW", "SEMANTIC_MODEL", "ONTOLOGY",
+		"COLUMN", "FILESET", "TOPIC", "MODEL", "FUNCTION",
+	}
+	assertStringSlice(t, "TagObjectTypes", TagObjectTypes, want)
+}
+
+// TestOwnerObjectTypesMatchSpec pins OwnerObjectTypes to the Gravitino v2.0.0
+// owners.yaml metadataObjectTypeOfOwner order.
+func TestOwnerObjectTypesMatchSpec(t *testing.T) {
+	want := []string{
+		"METALAKE", "DOMAIN", "GLOSSARY_TERM", "KNOWLEDGE_BASE_ARTICLE",
+		"CATALOG", "SCHEMA", "TABLE", "FILESET", "TOPIC", "ROLE",
+	}
+	assertStringSlice(t, "OwnerObjectTypes", OwnerObjectTypes, want)
+}
+
+func assertStringSlice(t *testing.T, name string, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s has %d values, want %d: %v", name, len(got), len(want), got)
 	}
 	for i := range want {
-		if CredentialObjectTypes[i] != want[i] {
-			t.Errorf("CredentialObjectTypes[%d] = %q, want %q", i, CredentialObjectTypes[i], want[i])
+		if got[i] != want[i] {
+			t.Errorf("%s[%d] = %q, want %q", name, i, got[i], want[i])
 		}
 	}
 }
