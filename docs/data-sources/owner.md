@@ -25,8 +25,8 @@ data "gravitino_owner" "example" {
 ### Required
 
 - `metalake` (String) The metalake name.
-- `object_full_name` (String) The name of the metadata object, relative to the metalake (the API rejects a metalake prefix with HTTP 400 IllegalNamespaceException): METALAKE = the metalake name, CATALOG = the catalog name, SCHEMA = 'catalog.schema', TABLE = 'catalog.schema.table', and likewise for FILESET, TOPIC and ROLE.
-- `object_type` (String) The metadata object type. One of: METALAKE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE (upper case singular, as required by the API path).
+- `object_full_name` (String) The name of the metadata object, relative to the metalake (the API rejects a metalake prefix with HTTP 400 IllegalNamespaceException): METALAKE = the metalake name, CATALOG = the catalog name, SCHEMA = 'catalog.schema', TABLE = 'catalog.schema.table', and likewise for FILESET and TOPIC. DOMAIN, GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE use their literal name as one path segment; a glossary term name may itself contain dots.
+- `object_type` (String) The metadata object type. One of: METALAKE, DOMAIN, GLOSSARY_TERM, KNOWLEDGE_BASE_ARTICLE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE (upper case singular, as required by the API path). DOMAIN, GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE require Gravitino >= 2.0.0 and are rejected on an older server with an explicit diagnostic.
 
 ### Read-Only
 

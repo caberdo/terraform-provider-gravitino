@@ -53,7 +53,7 @@ func (d *ObjectPoliciesDataSource) Schema(_ context.Context, _ datasource.Schema
 			},
 			"object_type": schema.StringAttribute{
 				Required: true,
-				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and are rejected on an older server with an explicit diagnostic. "+
+				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic. "+
 					"Columns cannot carry a policy.", strings.Join(models.PolicyObjectTypes, ", ")),
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.PolicyObjectTypes...),

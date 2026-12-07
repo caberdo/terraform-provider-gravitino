@@ -28,7 +28,7 @@ data "gravitino_object_tags" "orders" {
 
 - `metalake` (String) The metalake name.
 - `object_full_name` (String) The full name of the metadata object relative to the metalake, for example 'my_catalog' for a CATALOG or 'my_catalog.my_schema.my_table' for a TABLE. Do not prefix it with the metalake name.
-- `object_type` (String) The metadata object type. One of: CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, FUNCTION. VIEW requires Gravitino >= 1.3.1 and is rejected on an older server with an explicit diagnostic.
+- `object_type` (String) The metadata object type. One of: CATALOG, SCHEMA, TABLE, VIEW, SEMANTIC_MODEL, ONTOLOGY, COLUMN, FILESET, TOPIC, MODEL, FUNCTION. VIEW requires Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic.
 
 ### Read-Only
 

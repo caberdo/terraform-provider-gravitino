@@ -74,7 +74,7 @@ func (r *TagAssociationResource) Schema(_ context.Context, _ resource.SchemaRequ
 			},
 			"object_type": schema.StringAttribute{
 				Required: true,
-				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW requires Gravitino >= 1.3.1 and is rejected on an older server with an explicit diagnostic.",
+				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW requires Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic.",
 					strings.Join(models.TagObjectTypes, ", ")),
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.TagObjectTypes...),
@@ -300,9 +300,10 @@ func (r *TagAssociationResource) ImportState(ctx context.Context, req resource.I
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), resourceutil.AssociationID(metalake, objectType, objectFullName))...)
 }
 
-// checkObjectTypeSupported resolves the version-restricted VIEW object type
-// before any request is sent, so a 1.3.0 server answers with an explicit
-// "requires Gravitino >= 1.3.1" diagnostic instead of an opaque 400.
+// checkObjectTypeSupported resolves the version-restricted object types (VIEW
+// from 1.3.1, SEMANTIC_MODEL and ONTOLOGY from 2.0.0) before any request is
+// sent, so an older server answers with an explicit "requires Gravitino >=
+// x.y.z" diagnostic instead of an opaque 400.
 func (r *TagAssociationResource) checkObjectTypeSupported(ctx context.Context, objectType string, diags *diag.Diagnostics) bool {
 	if err := r.Client.CheckMetadataObjectTypeSupported(ctx, objectType); err != nil {
 		diags.AddAttributeError(path.Root("object_type"), "Unsupported object_type value", err.Error())

@@ -73,6 +73,97 @@ resource "gravitino_policy" "this" {
 	})
 }
 
+const policyVersion200Response = `{
+  "code": 0,
+  "policy": {
+    "name": "pol",
+    "comment": "",
+    "policyType": "custom",
+    "enabled": true,
+    "content": {
+      "supportedObjectTypes": ["SEMANTIC_MODEL", "ONTOLOGY"]
+    },
+    "inherited": null,
+    "audit": {"creator": "anonymous", "createTime": "2025-08-04T10:29:23.463Z"}
+  }
+}`
+
+// TestAccPolicyResource_RejectsGravitino200ObjectTypeOn131Server proves the
+// 2.0.0 gate through Terraform Core: a 1.3.1 server rejects SEMANTIC_MODEL with
+// a diagnostic before the policy endpoint is called.
+func TestAccPolicyResource_RejectsGravitino200ObjectTypeOn131Server(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		if r.URL.Path == "/api/version" {
+			fmt.Fprint(w, `{"code":0,"version":{"version":"1.3.1","compileDate":"2026-01-01","gitCommit":"abc"}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	t.Setenv("GRAVITINO_URI", server.URL)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: policyTestAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "gravitino_policy" "this" {
+  metalake               = "ml"
+  name                   = "pol"
+  supported_object_types = ["SEMANTIC_MODEL"]
+}
+`,
+				ExpectError: regexp.MustCompile(`require[s]? Gravitino >= 2\.0\.0`),
+			},
+		},
+	})
+}
+
+// TestAccPolicyResource_SemanticModelOn200Server proves the accepted case end
+// to end: a server that reports 2.0.0 lets SEMANTIC_MODEL and ONTOLOGY through
+// create, read and destroy.
+func TestAccPolicyResource_SemanticModelOn200Server(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/version":
+			fmt.Fprint(w, `{"code":0,"version":{"version":"2.0.0","compileDate":"2026-01-01","gitCommit":"abc"}}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/metalakes/ml/policies":
+			fmt.Fprint(w, policyVersion200Response)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/metalakes/ml/policies/pol":
+			fmt.Fprint(w, policyVersion200Response)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/metalakes/ml/policies/pol":
+			fmt.Fprint(w, `{"code":0,"dropped":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("GRAVITINO_URI", server.URL)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: policyTestAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "gravitino_policy" "this" {
+  metalake               = "ml"
+  name                   = "pol"
+  supported_object_types = ["SEMANTIC_MODEL", "ONTOLOGY"]
+}
+`,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("gravitino_policy.this", "id", "ml.pol"),
+					resource.TestCheckResourceAttr("gravitino_policy.this", "supported_object_types.#", "2"),
+					resource.TestCheckTypeSetElemAttr("gravitino_policy.this", "supported_object_types.*", "SEMANTIC_MODEL"),
+					resource.TestCheckTypeSetElemAttr("gravitino_policy.this", "supported_object_types.*", "ONTOLOGY"),
+				),
+			},
+		},
+	})
+}
+
 // TestAccPolicyResource_ViewAndFunctionOn131Server proves the accepted case end
 // to end: a server that reports 1.3.1 lets VIEW/FUNCTION through create, read
 // and destroy.

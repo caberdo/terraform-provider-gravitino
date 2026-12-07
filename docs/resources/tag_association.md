@@ -48,7 +48,7 @@ terraform import gravitino_tag_association.example my_metalake.TABLE.sales.order
 
 - `metalake` (String) The metalake name. Changing this forces the association to be recreated.
 - `object_full_name` (String) The full name of the metadata object relative to the metalake, for example 'my_catalog' for a CATALOG, 'my_catalog.my_schema' for a SCHEMA, 'my_catalog.my_schema.my_table' for a TABLE and 'my_catalog.my_schema.my_table.my_column' for a COLUMN. Do not prefix it with the metalake name. Changing this forces the association to be recreated.
-- `object_type` (String) The metadata object type. One of: CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, FUNCTION. VIEW requires Gravitino >= 1.3.1 and is rejected on an older server with an explicit diagnostic.
+- `object_type` (String) The metadata object type. One of: CATALOG, SCHEMA, TABLE, VIEW, SEMANTIC_MODEL, ONTOLOGY, COLUMN, FILESET, TOPIC, MODEL, FUNCTION. VIEW requires Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic.
 - `tags` (Set of String) The names of the tags to attach directly to the object. Adding and removing entries is applied in place through associateTags. Set it to [] to detach every tag this resource manages while keeping the resource. Tags inherited from a parent object are not part of this set.
 
 ### Read-Only

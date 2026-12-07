@@ -428,19 +428,24 @@ func TestGetCredentials_ResponseDTOMatchesSpec(t *testing.T) {
 }
 
 // TestCredentialsDataSource_VersionRestrictedObjectTypes proves that VIEW and
-// FUNCTION (added to the metadataObjectType parameter by Gravitino 1.3.1) are
-// rejected with an explicit diagnostic on an older server and read normally
-// from 1.3.1 on. The credentials endpoint must not be called when the gate
-// fails.
+// FUNCTION (added to the metadataObjectType parameter by Gravitino 1.3.1) and
+// SEMANTIC_MODEL and ONTOLOGY (added by 2.0.0) are rejected with an explicit
+// diagnostic on an older server and read normally from their release on. The
+// credentials endpoint must not be called when the gate fails.
 func TestCredentialsDataSource_VersionRestrictedObjectTypes(t *testing.T) {
-	for _, resourceType := range []string{"VIEW", "FUNCTION"} {
+	for _, resourceType := range []string{"VIEW", "FUNCTION", "SEMANTIC_MODEL", "ONTOLOGY"} {
+		required := "Gravitino 1.3.1"
+		if resourceType == "SEMANTIC_MODEL" || resourceType == "ONTOLOGY" {
+			required = "Gravitino 2.0.0"
+		}
 		for _, tc := range []struct {
 			name    string
 			version string
 			wantErr bool
 		}{
 			{"rejected on 1.3.0", "1.3.0", true},
-			{"accepted on 1.3.1", "1.3.1", false},
+			{"1.3.1", "1.3.1", required == "Gravitino 2.0.0"},
+			{"2.0.0", "2.0.0", false},
 		} {
 			t.Run(resourceType+"/"+tc.name, func(t *testing.T) {
 				var paths []string
@@ -479,7 +484,7 @@ func TestCredentialsDataSource_VersionRestrictedObjectTypes(t *testing.T) {
 						detail.WriteString(diag.Detail())
 						detail.WriteString("\n")
 					}
-					for _, want := range []string{resourceType, "Gravitino 1.3.1", tc.version} {
+					for _, want := range []string{resourceType, required, tc.version} {
 						if !strings.Contains(detail.String(), want) {
 							t.Errorf("diagnostics must mention %q, got:\n%s", want, detail.String())
 						}

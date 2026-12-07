@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -167,5 +168,111 @@ func TestCheckMetadataObjectTypeSupportedReusesDetectedVersion(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Errorf("a detected version must be reused, got %d requests", requests)
+	}
+}
+
+// TestCheckMetadataObjectTypeSupportedGatesGravitino200Values asserts the
+// 2.0.0-only object types are rejected with a diagnostic naming 2.0.0 on every
+// older supported release and accepted on 2.0.0, while the 1.3.1 gate keeps
+// working.
+func TestCheckMetadataObjectTypeSupportedGatesGravitino200Values(t *testing.T) {
+	objectTypes := []string{"SEMANTIC_MODEL", "ONTOLOGY", "DOMAIN", "GLOSSARY_TERM", "KNOWLEDGE_BASE_ARTICLE"}
+
+	for _, version := range []string{"1.1.1", "1.2.1", "1.3.0", "1.3.1"} {
+		c, err := New(versionServer(t, version).URL, nil)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		for _, objectType := range objectTypes {
+			err := c.CheckMetadataObjectTypeSupported(context.Background(), objectType)
+			if err == nil {
+				t.Fatalf("%s on %s: CheckMetadataObjectTypeSupported(%s) = nil, want a version diagnostic", objectType, version, objectType)
+			}
+			for _, want := range []string{objectType, "Gravitino 2.0.0", version} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s on %s: error %q must mention %q", objectType, version, err, want)
+				}
+			}
+		}
+		if version == "1.3.0" {
+			if err := c.CheckMetadataObjectTypeSupported(context.Background(), "VIEW"); err == nil {
+				t.Error("VIEW must still be rejected on 1.3.0")
+			}
+		}
+	}
+
+	c, err := New(versionServer(t, "2.0.0").URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	for _, objectType := range append(objectTypes, "VIEW", "FUNCTION", "TABLE") {
+		if err := c.CheckMetadataObjectTypeSupported(context.Background(), objectType); err != nil {
+			t.Errorf("CheckMetadataObjectTypeSupported(%s) on 2.0.0 = %v, want no error", objectType, err)
+		}
+	}
+}
+
+// TestCheckMetadataObjectTypeSupportedFailsClosedOnUnknownVersion asserts a
+// 2.0.0-only object type is never sent to a server whose version cannot be
+// established.
+func TestCheckMetadataObjectTypeSupportedFailsClosedOnUnknownVersion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "version endpoint is blocked", http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+
+	c, err := New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	err = c.CheckMetadataObjectTypeSupported(context.Background(), "SEMANTIC_MODEL")
+	if err == nil {
+		t.Fatal("CheckMetadataObjectTypeSupported(SEMANTIC_MODEL) = nil, want a version-lookup error")
+	}
+	if !strings.Contains(err.Error(), "cannot verify") {
+		t.Errorf("error = %q, want the version-lookup failure", err)
+	}
+}
+
+// TestCheckPolicyObjectTypesSupportedGatesGravitino200Values covers the
+// supportedObjectTypes gate: 1.3.1 values need 1.3.1, 2.0.0 values need 2.0.0,
+// and the highest unmet requirement wins.
+func TestCheckPolicyObjectTypesSupportedGatesGravitino200Values(t *testing.T) {
+	cases := []struct {
+		name        string
+		version     string
+		objectTypes []string
+		wantError   string
+	}{
+		{"2.0.0 value on 1.3.1", "1.3.1", []string{"SEMANTIC_MODEL"}, "Gravitino >= 2.0.0"},
+		{"2.0.0 value on 1.3.0", "1.3.0", []string{"ONTOLOGY"}, "Gravitino >= 2.0.0"},
+		{"2.0.0 value wins over 1.3.1 value", "1.3.0", []string{"VIEW", "SEMANTIC_MODEL"}, "Gravitino >= 2.0.0"},
+		{"1.3.1 value on 1.3.0", "1.3.0", []string{"VIEW", "FUNCTION"}, "Gravitino >= 1.3.1"},
+		{"1.3.1 values on 1.3.1", "1.3.1", []string{"VIEW", "FUNCTION"}, ""},
+		{"2.0.0 values on 2.0.0", "2.0.0", []string{"SEMANTIC_MODEL", "ONTOLOGY", "VIEW"}, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(versionServer(t, tc.version).URL, nil)
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+
+			err = c.CheckPolicyObjectTypesSupported(context.Background(), tc.objectTypes)
+			if tc.wantError == "" {
+				if err != nil {
+					t.Fatalf("CheckPolicyObjectTypesSupported(%v) on %s = %v, want no error", tc.objectTypes, tc.version, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("CheckPolicyObjectTypesSupported(%v) on %s = nil, want %q", tc.objectTypes, tc.version, tc.wantError)
+			}
+			if !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(err.Error(), tc.version) {
+				t.Errorf("error = %q, want %q and the server version %s", err, tc.wantError, tc.version)
+			}
+		})
 	}
 }

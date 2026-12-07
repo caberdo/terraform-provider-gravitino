@@ -28,7 +28,7 @@ data "gravitino_credentials" "example" {
 
 - `metalake` (String) The metalake name.
 - `resource` (String) The full name of the metadata object (for example hive_catalog.example_schema.users).
-- `resource_type` (String) The metadata object type (METALAKE, CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, ROLE). VIEW and FUNCTION require Gravitino 1.3.1 or newer.
+- `resource_type` (String) The metadata object type (METALAKE, CATALOG, SCHEMA, TABLE, VIEW, SEMANTIC_MODEL, ONTOLOGY, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, ROLE). VIEW and FUNCTION require Gravitino 1.3.1 or newer and SEMANTIC_MODEL and ONTOLOGY require Gravitino 2.0.0 or newer.
 
 ### Read-Only
 

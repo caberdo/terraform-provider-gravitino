@@ -56,60 +56,85 @@ func (c *Client) CheckRemovedIn(ctx context.Context, major, minor, patch int, fe
 }
 
 // CheckMetadataObjectTypeSupported returns an error when objectType is one of
-// the metadata object types that Gravitino 1.3.1 added to the shared
-// `metadataObjectType` path parameter (VIEW, FUNCTION, used by the statistics,
-// credentials, tag-association and policy-association endpoints) and the server
-// reports an older version.
+// the metadata object types that a newer Gravitino release added to the
+// `metadataObjectType` path parameter and the server reports an older version.
+// VIEW and FUNCTION were added by 1.3.1 and SEMANTIC_MODEL and ONTOLOGY by
+// 2.0.0 to the shared openapi.yaml parameter used by the statistics,
+// credentials, tag-association and policy-association endpoints; DOMAIN,
+// GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE were added by 2.0.0 to the
+// owners.yaml parameter.
 //
 // The version detected at provider.Configure is used when it is known, so the
 // check normally costs no request of its own.
 func (c *Client) CheckMetadataObjectTypeSupported(ctx context.Context, objectType string) error {
-	if !models.ObjectTypeRequiresGravitino131(objectType) {
+	switch {
+	case models.ObjectTypeRequiresGravitino200(objectType):
+		return c.checkMetadataObjectTypeVersion(ctx, objectType, 2, 0, 0)
+	case models.ObjectTypeRequiresGravitino131(objectType):
+		return c.checkMetadataObjectTypeVersion(ctx, objectType, 1, 3, 1)
+	default:
 		return nil
 	}
+}
 
+// checkMetadataObjectTypeVersion reports a version diagnostic for an object
+// type that requires major.minor.patch or newer.
+func (c *Client) checkMetadataObjectTypeVersion(ctx context.Context, objectType string, major, minor, patch int) error {
 	version, err := c.ResolveServerVersion(ctx)
 	if err != nil {
 		return fmt.Errorf("cannot verify that metadata object type %q is supported by the server: %w", objectType, err)
 	}
 
-	if !models.ServerVersionAtLeast(version, 1, 3, 1) {
-		return fmt.Errorf("metadata object type %q requires Gravitino 1.3.1 or newer, but the server reports version %q",
-			objectType, version)
+	if !models.ServerVersionAtLeast(version, major, minor, patch) {
+		return fmt.Errorf("metadata object type %q requires Gravitino %d.%d.%d or newer, but the server reports version %q",
+			objectType, major, minor, patch, version)
 	}
 	return nil
 }
 
 // CheckPolicyObjectTypesSupported returns an error when one of the given
-// `supportedObjectTypes` values is one that Gravitino 1.3.1 added to
-// PolicyContentBase (VIEW, FUNCTION) and the server reports an older version.
+// `supportedObjectTypes` values is one that a newer Gravitino release added to
+// PolicyContentBase (VIEW and FUNCTION in 1.3.1, SEMANTIC_MODEL and ONTOLOGY in
+// 2.0.0) and the server reports an older version.
 //
 // The version detected at provider.Configure is used when it is known, so the
 // check normally costs no request of its own.
 func (c *Client) CheckPolicyObjectTypesSupported(ctx context.Context, objectTypes []string) error {
-	unsupported := make([]string, 0, len(objectTypes))
+	requires131 := make([]string, 0, len(objectTypes))
+	requires200 := make([]string, 0, len(objectTypes))
 	for _, objectType := range objectTypes {
-		if models.ObjectTypeRequiresGravitino131(objectType) {
-			unsupported = append(unsupported, models.CanonicalObjectType(objectType))
+		canonical := models.CanonicalObjectType(objectType)
+		switch {
+		case models.ObjectTypeRequiresGravitino200(canonical):
+			requires200 = append(requires200, canonical)
+		case models.ObjectTypeRequiresGravitino131(canonical):
+			requires131 = append(requires131, canonical)
 		}
 	}
-	if len(unsupported) == 0 {
+	if len(requires200) == 0 && len(requires131) == 0 {
 		return nil
 	}
 
 	// The values come from a Terraform set, which has no order; sort them so the
 	// diagnostic is stable.
-	sort.Strings(unsupported)
-	values := strings.Join(unsupported, ", ")
+	sort.Strings(requires200)
+	sort.Strings(requires131)
 
 	version, err := c.ResolveServerVersion(ctx)
 	if err != nil {
+		values := strings.Join(append(append([]string{}, requires200...), requires131...), ", ")
 		return fmt.Errorf("cannot verify that supported_object_types value(s) %s are supported by the server: %w", values, err)
 	}
 
-	if !models.ServerVersionAtLeast(version, 1, 3, 1) {
+	// Report the highest requirement first: on a 1.3.x server the 2.0.0 values
+	// are the ones that cannot be stored, even when a 1.3.1 value is present.
+	if len(requires200) > 0 && !models.ServerVersionAtLeast(version, 2, 0, 0) {
+		return fmt.Errorf("supported_object_types value(s) %s require Gravitino >= 2.0.0, but the server reports version %q",
+			strings.Join(requires200, ", "), version)
+	}
+	if len(requires131) > 0 && !models.ServerVersionAtLeast(version, 1, 3, 1) {
 		return fmt.Errorf("supported_object_types value(s) %s require Gravitino >= 1.3.1, but the server reports version %q",
-			values, version)
+			strings.Join(requires131, ", "), version)
 	}
 	return nil
 }
