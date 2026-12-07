@@ -526,3 +526,25 @@ func TestCheckRoleValuesSupportedUnparsableVersion(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckRoleValuesSupportedObjectTypeOnly covers the diagnostic for a role
+// whose only 2.0.0 value is the securable object type.
+func TestCheckRoleValuesSupportedObjectTypeOnly(t *testing.T) {
+	c, err := New(versionServer(t, "1.3.0").URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	err = c.CheckRoleValuesSupported(context.Background(), []models.SecurableObject{{
+		FullName:   "semantic_model1",
+		Type:       "SEMANTIC_MODEL",
+		Privileges: []models.Privilege{{Name: "SELECT_TABLE", Condition: "ALLOW"}},
+	}})
+	if err == nil {
+		t.Fatal("CheckRoleValuesSupported() = nil, want a version diagnostic")
+	}
+	want := `role securable object type(s) SEMANTIC_MODEL require Gravitino >= 2.0.0, but the server reports version "1.3.0"`
+	if err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+}
