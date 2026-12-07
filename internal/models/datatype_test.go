@@ -122,6 +122,15 @@ func TestParseDataType(t *testing.T) {
 		"decimal(10,2)",
 		"  date  ",
 		`"string"`,
+		"variant",
+		"null",
+		"geometry",
+		"geography",
+		"geometry(3857)",
+		`geometry("EPSG:4326")`,
+		`geography("EPSG:4326","spherical")`,
+		"geography(EPSG:4326,spherical)",
+		`GEOGRAPHY("OGC:CRS84", "vincenty")`,
 		`{"type":"struct","fields":[{"name":"id","type":"integer"}]}`,
 		`{"type":"external","catalogString":"user-defined"}`,
 	}
@@ -145,6 +154,9 @@ func TestParseDataType(t *testing.T) {
 		`{"type":"external","catalogString":"  "}`,
 		"decimal(10,2",
 		"1invalid",
+		"geometry()",
+		"geometry((3857))",
+		`geography("EPSG:4326","spherical"`,
 	}
 	for _, value := range invalid {
 		if _, err := ParseDataType(value); err == nil {
@@ -409,6 +421,122 @@ func TestExternalTypeColumnDiagnostics(t *testing.T) {
 	supported := ExternalTypeColumnDiagnostics(columns, "1.3.1", true)
 	if len(supported) != 0 {
 		t.Errorf("a server that supports the variant produced diagnostics: %v", supported)
+	}
+}
+
+// TestPrimitiveTypeRequiresGravitino200 pins the primitive names datatype.yaml
+// added in v2.0.0, including the parameterised geometry and geography forms.
+func TestPrimitiveTypeRequiresGravitino200(t *testing.T) {
+	for _, typeName := range []string{
+		"variant",
+		"VARIANT",
+		" null ",
+		"geometry",
+		"geometry(3857)",
+		`geometry("EPSG:4326")`,
+		"geography",
+		"geography(EPSG:4326,spherical)",
+	} {
+		if !PrimitiveTypeRequiresGravitino200(typeName) {
+			t.Errorf("PrimitiveTypeRequiresGravitino200(%q) = false, want true", typeName)
+		}
+	}
+	for _, typeName := range []string{
+		"integer",
+		"varchar(255)",
+		"decimal(10,2)",
+		"byte unsigned",
+		"timestamp_tz(3)",
+		"external",
+		"",
+	} {
+		if PrimitiveTypeRequiresGravitino200(typeName) {
+			t.Errorf("PrimitiveTypeRequiresGravitino200(%q) = true, want false", typeName)
+		}
+	}
+}
+
+// TestUsesGravitino200Primitive asserts the 2.0.0-only primitives are detected
+// in nested types, and that the reported name is the offending primitive rather
+// than the enclosing structure.
+func TestUsesGravitino200Primitive(t *testing.T) {
+	tests := map[string]struct {
+		dataType DataType
+		want     bool
+		wantName string
+	}{
+		"primitive":          {DataType{Type: "integer"}, false, ""},
+		"variant":            {DataType{Type: "variant"}, true, "variant"},
+		"null":               {DataType{Type: "null"}, true, "null"},
+		"geometry":           {DataType{Type: "geometry(3857)"}, true, "geometry(3857)"},
+		"geography":          {DataType{Type: "geography(EPSG:4326,spherical)"}, true, "geography(EPSG:4326,spherical)"},
+		"external":           {DataType{Type: DataTypeExternal, CatalogString: "user-defined"}, false, ""},
+		"list":               {DataType{Type: DataTypeList, ElementType: &DataType{Type: "geography"}}, true, "geography"},
+		"map value":          {DataType{Type: DataTypeMap, KeyType: &DataType{Type: "string"}, ValueType: &DataType{Type: "variant"}}, true, "variant"},
+		"map key":            {DataType{Type: DataTypeMap, KeyType: &DataType{Type: "geometry"}, ValueType: &DataType{Type: "string"}}, true, "geometry"},
+		"union":              {DataType{Type: DataTypeUnion, Types: []DataType{{Type: "string"}, {Type: "null"}}}, true, "null"},
+		"struct":             {DataType{Type: DataTypeStruct, Fields: []StructField{{Name: "location", Type: DataType{Type: "geography"}}}}, true, "geography"},
+		"list of primitives": {DataType{Type: DataTypeList, ElementType: &DataType{Type: "integer"}}, false, ""},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := test.dataType.UsesGravitino200Primitive(); got != test.want {
+				t.Errorf("UsesGravitino200Primitive() = %v, want %v", got, test.want)
+			}
+			if got := test.dataType.Gravitino200Primitive(); got != test.wantName {
+				t.Errorf("Gravitino200Primitive() = %q, want %q", got, test.wantName)
+			}
+		})
+	}
+}
+
+// TestGravitino200TypeColumnDiagnostics asserts one diagnostic per column that
+// uses a 2.0.0-only primitive, pointing at the column type and naming the
+// offending primitive and the server version.
+func TestGravitino200TypeColumnDiagnostics(t *testing.T) {
+	columns := []ColumnTFSDK{
+		{Name: types.StringValue("id"), Type: types.StringValue("long")},
+		{Name: types.StringValue("payload"), Type: types.StringValue("variant")},
+		{Name: types.StringValue("location"), Type: types.StringValue(`geography("EPSG:4326","spherical")`)},
+		{Name: types.StringValue("places"), Type: types.StringValue(`{"elementType":"geometry","type":"list"}`)},
+	}
+
+	diags := Gravitino200TypeColumnDiagnostics(columns, "1.3.1", false)
+	if len(diags) != 3 {
+		t.Fatalf("diagnostics = %v, want 3", diags)
+	}
+
+	for i, want := range []string{"column[1].type", "column[2].type", "column[3].type"} {
+		withPath, ok := diags[i].(diag.DiagnosticWithPath)
+		if !ok {
+			t.Fatalf("diagnostic %d has no path: %T", i, diags[i])
+		}
+		if got := withPath.Path().String(); got != want {
+			t.Errorf("path %d = %q, want %q", i, got, want)
+		}
+	}
+	if !strings.Contains(diags[0].Detail(), "variant") || !strings.Contains(diags[0].Detail(), "1.3.1") {
+		t.Errorf("detail = %q", diags[0].Detail())
+	}
+	if !strings.Contains(diags[2].Detail(), "geometry") {
+		t.Errorf("nested list detail = %q, want the nested primitive", diags[2].Detail())
+	}
+	if !strings.Contains(diags[0].Summary(), "2.0.0") {
+		t.Errorf("summary = %q, want the required server version", diags[0].Summary())
+	}
+
+	unknown := Gravitino200TypeColumnDiagnostics([]ColumnTFSDK{
+		{Name: types.StringValue("x"), Type: types.StringUnknown()},
+		{Name: types.StringNull(), Type: types.StringValue("integer")},
+	}, "1.3.1", false)
+	if len(unknown) != 0 {
+		t.Errorf("unknown and primitive column types produced diagnostics: %v", unknown)
+	}
+
+	supported := Gravitino200TypeColumnDiagnostics(columns, "2.0.0", true)
+	if len(supported) != 0 {
+		t.Errorf("a server that supports the types produced diagnostics: %v", supported)
 	}
 }
 

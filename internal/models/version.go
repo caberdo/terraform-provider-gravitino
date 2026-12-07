@@ -83,6 +83,24 @@ func IndexTypeRequiresGravitino131(indexType string) bool {
 	}
 }
 
+// IndexTypeRequiresGravitino200 reports whether an indexes.yaml#/IndexSpec
+// `indexType` value only exists from Gravitino 2.0.0 on: v2.0.0 added these six
+// data-skipping index types to the v1.3.1 enum, which stops at
+// data_skipping_set, so a 1.3.1 server rejects them.
+func IndexTypeRequiresGravitino200(indexType string) bool {
+	switch strings.ToLower(strings.TrimSpace(indexType)) {
+	case "data_skipping_ngrambfv1",
+		"data_skipping_tokenbfv1",
+		"data_skipping_text",
+		"data_skipping_vector_similarity",
+		"data_skipping_annoy",
+		"data_skipping_usearch":
+		return true
+	default:
+		return false
+	}
+}
+
 // parseServerVersion splits a version string into its major, minor and patch
 // numbers, ignoring a leading "v" and any "-suffix"/"+build" metadata.
 func parseServerVersion(version string) ([3]int, bool) {
