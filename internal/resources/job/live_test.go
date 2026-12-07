@@ -54,7 +54,14 @@ func setupLiveJobEnvironment(t *testing.T) (metalake, template string) {
 			JobType:    "shell",
 			Comment:    "live job template",
 			Executable: "/bin/echo",
-			Arguments:  []string{"hello"},
+			// The argument is a template placeholder, so the template *uses* the
+			// job configuration key the test passes. Gravitino 2.0.0 resolves
+			// placeholders and rejects a run whose configuration carries a key
+			// the template does not use ("Job configuration key(s) [...] are not
+			// used by job template ..."). Servers before 2.0.0 do not know
+			// placeholders and pass the text through literally, which is exactly
+			// what /bin/echo prints, so one fixture covers both.
+			Arguments: []string{"{{greeting}}"},
 		},
 	}); err != nil {
 		t.Fatalf("RegisterJobTemplate() error = %v", err)
@@ -72,7 +79,9 @@ func setupLiveJobEnvironment(t *testing.T) (metalake, template string) {
 
 // TestLiveAccJobResource runs a job template against a real Gravitino server. The job
 // run endpoint rejects unknown fields and derives the job id server-side, so this test
-// fails if the resource sends a request body the API does not accept.
+// fails if the resource sends a request body the API does not accept. The job
+// configuration key matches the template's placeholder: Gravitino 2.0.0 rejects a run
+// that supplies a key the template does not use.
 func TestLiveAccJobResource(t *testing.T) {
 	mlName, template := setupLiveJobEnvironment(t)
 
@@ -80,7 +89,7 @@ func TestLiveAccJobResource(t *testing.T) {
 resource "gravitino_job" "this" {
   metalake     = %[1]q
   job_template = %[2]q
-  job_conf     = { "conf_key" = "conf_value" }
+  job_conf     = { "greeting" = "hello" }
 }
 `, mlName, template)
 

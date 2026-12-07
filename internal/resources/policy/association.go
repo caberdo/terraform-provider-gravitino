@@ -57,7 +57,8 @@ func (r *PolicyAssociationResource) Schema(_ context.Context, _ resource.SchemaR
 	resp.Schema = schema.Schema{
 		Description: "Attaches policies to a catalog, schema, table, view, fileset, topic, model or function in a metalake. " +
 			"Only direct associations are managed: policies inherited from a parent object are ignored by Read and are never removed by destroy. " +
-			"Gravitino exposes no DELETE for an association, so destroy sends one associatePolicies request with policiesToRemove for every policy in state.",
+			"Gravitino exposes no DELETE for an association, so destroy sends one associatePolicies request with policiesToRemove for every policy in state. " +
+			"Not available on Gravitino >= 2.0.0, which removed direct policy associations in favour of tag-based policy selection.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -119,6 +120,10 @@ func (r *PolicyAssociationResource) Create(ctx context.Context, req resource.Cre
 		"metalake": metalake, "object_type": objectType, "object_full_name": objectFullName,
 	})
 
+	if !r.checkServerVersion(ctx, &resp.Diagnostics) {
+		return
+	}
+
 	if !r.checkObjectTypeSupported(ctx, objectType, &resp.Diagnostics) {
 		return
 	}
@@ -161,6 +166,17 @@ func (r *PolicyAssociationResource) Read(ctx context.Context, req resource.ReadR
 	tflog.Debug(ctx, "Reading policy association", map[string]interface{}{
 		"metalake": metalake, "object_type": objectType, "object_full_name": objectFullName,
 	})
+
+	// Gravitino 2.0.0 no longer serves the direct association, so treat it like
+	// a 404 and drop it from state: failing the refresh instead would also fail
+	// terraform destroy before Delete can drop the entry.
+	if err := r.Client.CheckRemovedIn(ctx, 2, 0, 0, "the gravitino_policy_association resource", ""); err != nil {
+		tflog.Warn(ctx, "Removing the policy association from state: the server no longer serves direct policy associations", map[string]interface{}{
+			"metalake": metalake, "object_type": objectType, "object_full_name": objectFullName, "server_version": r.Client.ServerVersion(),
+		})
+		resp.State.RemoveResource(ctx)
+		return
+	}
 
 	if !r.checkObjectTypeSupported(ctx, objectType, &resp.Diagnostics) {
 		return
@@ -215,6 +231,10 @@ func (r *PolicyAssociationResource) Update(ctx context.Context, req resource.Upd
 		"metalake": metalake, "object_type": objectType, "object_full_name": objectFullName,
 	})
 
+	if !r.checkServerVersion(ctx, &resp.Diagnostics) {
+		return
+	}
+
 	if !r.checkObjectTypeSupported(ctx, objectType, &resp.Diagnostics) {
 		return
 	}
@@ -262,6 +282,17 @@ func (r *PolicyAssociationResource) Delete(ctx context.Context, req resource.Del
 		"metalake": metalake, "object_type": objectType, "object_full_name": objectFullName,
 	})
 
+	// Gravitino 2.0.0 removed the associatePolicies endpoint, so there is
+	// nothing left to detach: drop the state entry with a warning instead of
+	// failing the destroy on its 405. The release's migration tool converts
+	// existing direct bindings to hidden tags, which this resource never owned.
+	if err := r.Client.CheckRemovedIn(ctx, 2, 0, 0, "the gravitino_policy_association resource", ""); err != nil {
+		tflog.Warn(ctx, "Dropping the policy association from state without a request: the server removed direct policy associations", map[string]interface{}{
+			"metalake": metalake, "object_type": objectType, "object_full_name": objectFullName, "server_version": r.Client.ServerVersion(),
+		})
+		return
+	}
+
 	names := tfutil.SetToStrings(state.Policies)
 	if len(names) == 0 {
 		tflog.Debug(ctx, "Deleted policy association", map[string]interface{}{
@@ -308,6 +339,20 @@ func (r *PolicyAssociationResource) ImportState(ctx context.Context, req resourc
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("object_type"), objectType)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("object_full_name"), objectFullName)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), resourceutil.AssociationID(metalake, objectType, objectFullName))...)
+}
+
+// checkServerVersion rejects Gravitino 2.0.0 or newer, which removed direct
+// policy associations: it no longer serves associatePolicies (the endpoint
+// answers 405) and selects policies through tags instead. An unknown version
+// stays permissive, matching client.AtLeast.
+func (r *PolicyAssociationResource) checkServerVersion(ctx context.Context, diags *diag.Diagnostics) bool {
+	err := r.Client.CheckRemovedIn(ctx, 2, 0, 0, "the gravitino_policy_association resource",
+		"Policies are selected through tags there: use gravitino_tag_association.")
+	if err != nil {
+		diags.AddError("Direct policy associations are not available on Gravitino 2.0.0 or newer", err.Error())
+		return false
+	}
+	return true
 }
 
 // checkObjectTypeSupported resolves the version-restricted VIEW and FUNCTION

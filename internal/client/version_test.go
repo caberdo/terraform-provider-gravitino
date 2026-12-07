@@ -120,32 +120,32 @@ func TestCheckMinimumVersion(t *testing.T) {
 			major: 1, minor: 2, patch: 0,
 		},
 		{
-			name:        "1.1.1 rejects the 1.2.0 function API",
-			server:      "1.1.1",
-			probe:       true,
-			major:       1, minor: 2, patch: 0,
+			name:   "1.1.1 rejects the 1.2.0 function API",
+			server: "1.1.1",
+			probe:  true,
+			major:  1, minor: 2, patch: 0,
 			wantErr:     `the gravitino_function resource requires Gravitino >= 1.2.0, but the server reports version "1.1.1"`,
 			wantVersion: true,
 		},
 		{
-			name:        "1.2.0 accepts the 1.2.0 function API",
-			server:      "1.2.0",
-			probe:       true,
-			major:       1, minor: 2, patch: 0,
+			name:   "1.2.0 accepts the 1.2.0 function API",
+			server: "1.2.0",
+			probe:  true,
+			major:  1, minor: 2, patch: 0,
 			wantVersion: true,
 		},
 		{
-			name:        "1.3.0 accepts the 1.3.0 view API",
-			server:      "1.3.0",
-			probe:       true,
-			major:       1, minor: 3, patch: 0,
+			name:   "1.3.0 accepts the 1.3.0 view API",
+			server: "1.3.0",
+			probe:  true,
+			major:  1, minor: 3, patch: 0,
 			wantVersion: true,
 		},
 		{
-			name:        "1.2.1 rejects the 1.3.0 view API",
-			server:      "1.2.1",
-			probe:       true,
-			major:       1, minor: 3, patch: 0,
+			name:   "1.2.1 rejects the 1.3.0 view API",
+			server: "1.2.1",
+			probe:  true,
+			major:  1, minor: 3, patch: 0,
 			wantErr:     `the gravitino_view resource requires Gravitino >= 1.3.0, but the server reports version "1.2.1"`,
 			wantVersion: true,
 		},
@@ -190,6 +190,97 @@ func TestCheckMinimumVersion(t *testing.T) {
 
 			if gotVersion := versionCalls > 0; gotVersion != tt.wantVersion {
 				t.Errorf("GET /api/version called = %v, want %v", gotVersion, tt.wantVersion)
+			}
+		})
+	}
+}
+
+// TestCheckRemovedIn covers the upper-bound gate used by a resource or data
+// source whose endpoint Gravitino 2.0.0 removed. An unknown version stays
+// permissive, and a version detected earlier is reused without a second probe.
+func TestCheckRemovedIn(t *testing.T) {
+	tests := []struct {
+		name        string
+		server      string
+		detect      bool
+		failProbe   bool
+		wantErr     string
+		wantVersion bool
+	}{
+		{
+			name:        "unknown version is permissive",
+			wantVersion: true,
+		},
+		{
+			name:        "a failing version probe is permissive",
+			failProbe:   true,
+			wantVersion: true,
+		},
+		{
+			name:        "1.3.1 still serves the endpoint",
+			server:      "1.3.1",
+			detect:      true,
+			wantVersion: true,
+		},
+		{
+			name:        "2.0.0 removed it",
+			server:      "2.0.0",
+			detect:      true,
+			wantErr:     `the gravitino_policy_association resource is not available on Gravitino >= 2.0.0, which removed it; the server reports version "2.0.0". Policies are selected through tags there: use gravitino_tag_association.`,
+			wantVersion: true,
+		},
+		{
+			name:        "2.1.0 removed it",
+			server:      "2.1.0",
+			detect:      true,
+			wantErr:     `not available on Gravitino >= 2.0.0`,
+			wantVersion: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			versionCalls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/version" {
+					t.Errorf("unexpected path %q", r.URL.Path)
+				}
+				versionCalls++
+				if tt.failProbe {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+				fmt.Fprintf(w, `{"code":0,"version":{"version":%q,"compileDate":"2026-01-01","gitCommit":"abc"}}`, tt.server)
+			}))
+			defer server.Close()
+
+			c, err := New(server.URL, nil)
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			if tt.detect {
+				if err := c.DetectServerVersion(context.Background()); err != nil {
+					t.Fatalf("DetectServerVersion() error = %v", err)
+				}
+			}
+
+			err = c.CheckRemovedIn(context.Background(), 2, 0, 0, "the gravitino_policy_association resource",
+				"Policies are selected through tags there: use gravitino_tag_association.")
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("CheckRemovedIn() error = %v, want none", err)
+			case tt.wantErr != "" && err == nil:
+				t.Fatalf("CheckRemovedIn() = nil, want %q", tt.wantErr)
+			case tt.wantErr != "" && !strings.Contains(err.Error(), tt.wantErr):
+				t.Errorf("CheckRemovedIn() error = %q, want it to contain %q", err, tt.wantErr)
+			}
+
+			if got := versionCalls > 0; got != tt.wantVersion {
+				t.Errorf("GET /api/version called = %v, want %v", got, tt.wantVersion)
+			}
+			if tt.detect && versionCalls != 1 {
+				t.Errorf("GET /api/version called %d times, want 1 (the detected version must be reused)", versionCalls)
 			}
 		})
 	}

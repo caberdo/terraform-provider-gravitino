@@ -2,12 +2,12 @@
 page_title: "gravitino_policy_association Resource - terraform-provider-gravitino"
 subcategory: ""
 description: |-
-  Attaches policies to a catalog, schema, table, view, fileset, topic, model or function in a metalake. Only direct associations are managed: policies inherited from a parent object are ignored by Read and are never removed by destroy. Gravitino exposes no DELETE for an association, so destroy sends one associatePolicies request with policiesToRemove for every policy in state.
+  Attaches policies to a catalog, schema, table, view, fileset, topic, model or function in a metalake. Only direct associations are managed: policies inherited from a parent object are ignored by Read and are never removed by destroy. Gravitino exposes no DELETE for an association, so destroy sends one associatePolicies request with policiesToRemove for every policy in state. Not available on Gravitino >= 2.0.0, which removed direct policy associations in favour of tag-based policy selection.
 ---
 
 # gravitino_policy_association Resource
 
-Attaches policies to a catalog, schema, table, view, fileset, topic, model or function in a metalake. Only direct associations are managed: policies inherited from a parent object are ignored by Read and are never removed by destroy. Gravitino exposes no DELETE for an association, so destroy sends one associatePolicies request with policiesToRemove for every policy in state.
+Attaches policies to a catalog, schema, table, view, fileset, topic, model or function in a metalake. Only direct associations are managed: policies inherited from a parent object are ignored by Read and are never removed by destroy. Gravitino exposes no DELETE for an association, so destroy sends one associatePolicies request with policiesToRemove for every policy in state. Not available on Gravitino >= 2.0.0, which removed direct policy associations in favour of tag-based policy selection.
 
 ## Example Usage
 

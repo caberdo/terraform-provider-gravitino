@@ -12,7 +12,8 @@ A Terraform provider for [Apache Gravitino](https://gravitino.apache.org): it ma
 catalogs, schemas, tables, filesets, topics, views, functions, models, partitions, statistics, tags, policies,
 jobs, users/groups/roles and owners as Terraform state, through the Gravitino REST API. Today:
 **25 resources and 55 data sources** (`ls docs/resources | wc -l`, `ls docs/data-sources | wc -l`),
-one build supporting Gravitino **1.1.1, 1.2.0, 1.2.1, 1.3.0 and 1.3.1**
+one build supporting Gravitino **1.1.1 through 2.0.0** (acceptance-tested on `1.1.1`, `1.2.1`,
+`1.3.0`, `1.3.1` and `2.0.0`)
 (`.github/gravitino-versions.txt`), 28 tags with
 `v0.13.0` as the latest release (2026-10-27).
 
@@ -75,8 +76,9 @@ organization also has 2FA enforcement and secret scanning turned off.
   `idp_user`/`idp_group` need the `idp-basic` extension. The live suite documents the exact
   configuration each one needs (`contributing/live-acceptance-tests.md`), so the work is a CI
   compose profile, not guesswork.
-* **Extend `gravitino_secrets` when Gravitino 1.4 ships.** The endpoint exists only on `main` today
-  and answers `404` on every supported release, which the data source surfaces explicitly.
+* **`gravitino_secrets` is served from Gravitino 2.0.0.** The 1.4 line never released; 2.0.0
+  ships the secrets endpoint, so the data source works there and on later releases. On 1.3.x it
+  still surfaces the endpoint's `404`.
 
 ## Later — structure and reach
 

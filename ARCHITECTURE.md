@@ -155,18 +155,20 @@ Conventions that make the CRUD paths uniform (counted in the working tree):
 
 ## Server-version detection and the version gates
 
-One provider build supports Gravitino **1.1.1, 1.2.0, 1.2.1, 1.3.0 and 1.3.1**
-(`.github/gravitino-versions.txt`).
+One provider build supports Gravitino **1.1.1 through 2.0.0**
+(`.github/gravitino-versions.txt`; CI acceptance-tests `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and
+`2.0.0`, while `1.2.0` is still accepted by the gates but falls outside the tested window).
 `provider.Configure` calls `client.DetectServerVersion` once (`GET /api/version`, best effort) and
 keeps the result on the client. `client.ResolveServerVersion` returns that value and only probes
 again when no version is known, so a gate normally costs no request of its own. Every comparison
 goes through `models.ServerVersionAtLeast`, which treats an unparseable version as *too old*.
 
-Five gate shapes are in use, and the difference between them is deliberate:
+Six gate shapes are in use, and the difference between them is deliberate:
 
 | Shape | Entry points | Unknown server version | Behaviour |
 |---|---|---|---|
 | Permissive existence | `CheckMinimumVersion` | treated as current | Used by a resource or endpoint a later release introduced (functions at 1.2.0; views, IdP, health, the principal endpoint, group owners, role privilege override and function authorization at 1.3.0). Compares with `AtLeast`; a blocked version endpoint does not remove a resource the server may serve. |
+| Permissive removal | `CheckRemovedIn` | allowed | The upper bound that complements `CheckMinimumVersion`: refuses the surfaces 2.0.0 removed (`gravitino_policy_association`, `gravitino_policy_objects`) and names the replacement. Resolves the version with `ResolveServerVersion`; an unknown version is allowed, so a blocked probe never denies a surface the server may still serve. Its destroy path drops the state entry instead of failing on the removed endpoint. |
 | Fail closed, short-circuiting | `CheckMetadataObjectTypeSupported`, `CheckPolicyObjectTypesSupported`, `CheckIndexesSupported` | rejected | Return without a version lookup unless the value itself is 1.3.1-only (`models.ObjectTypeRequiresGravitino131`, `models.IndexTypeRequiresGravitino131`), then reject when the version cannot be resolved. |
 | Permissive | `AtLeast`, `SupportsExternalType` (used by `CheckExternalTypesSupported` / `CheckFunctionExternalTypesSupported`) | treated as current | An external data type is the only signal the provider has; a blocked version endpoint must not remove the ability to manage such a column. An explicit diagnostic is still produced when the detected version predates 1.3.1. |
 | Fail open on the endpoint's own answer | `gravitino_iceberg_rest_service` | calls the 1.3.1-only endpoint, maps its 404 to the version diagnostic | Used only where the endpoint response is itself authoritative. |
@@ -211,7 +213,7 @@ Change `templates/` or `examples/`, never `docs/` directly.
 | Unit | over 900 `Test*` functions | `internal/**/*_test.go` | no — `httptest.NewServer` in more than 90 files | request shape, payload decoding, schema, plan modifiers, error mapping |
 | Acceptance (`TestAcc*`) | roughly 75 | `*_test.go` | no — an `httptest` server, driven by `TF_ACC=1` through Terraform Core (`providerserver.NewProtocol6WithError`) | that the provider produces consistent state end to end, which direct framework calls miss |
 | Live acceptance (`TestLiveAcc*`) | 26 | `*_test.go` + `internal/acceptance` | yes — real Gravitino via podman | that real server behaviour matches the spec; `LivePreCheck` refuses to run against a mock (`contributing/live-acceptance-tests.md`) |
-| Version matrix | 5 server versions | `.github/gravitino-versions.txt` | yes — Docker | the same suite passes on 1.1.1, 1.2.0, 1.2.1, 1.3.0 and 1.3.1 (`make testacc-matrix`) |
+| Version matrix | 5 server versions | `.github/gravitino-versions.txt` | yes — Docker | the same suite passes on 1.1.1, 1.2.1, 1.3.0, 1.3.1 and 2.0.0 (`make testacc-matrix`) |
 
 Coverage (59 of the 60 packages under `./internal/...` have tests; the counts move as packages
 change). `make coverage` writes the unit profile, `make coverage-merge` merges it with the profile
@@ -220,7 +222,7 @@ the acceptance container writes (`-coverpkg=./internal/...`), and both print the
 summaries. `make coverage-gate` fails when a scope of the merged profile is below a floor in
 `.github/coverage-baseline.txt`, the same file `make coverage-readme` renders README.md's badge and
 block from. The `Coverage` job runs it on
-every pull request; on `main` the acceptance job repeats it in the newest (`1.3.1`)
+every pull request; on `main` the acceptance job repeats it in the newest (`2.0.0`)
 acceptance-matrix cell only, because the older cells skip the version-gated tests.
 
 | Command | Total |

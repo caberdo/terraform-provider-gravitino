@@ -22,8 +22,8 @@ Terraform state as the rest of your infrastructure.
 | | |
 |---|---|
 | 🎯 **Broad Gravitino coverage** | Metalakes, catalogs, schemas, tables and partitions, views, filesets, topics, functions, models and model versions, tags, policies and their object associations, roles, users, groups, ownership, statistics and partition statistics, job templates and job runs, IDP users and groups |
-| 🧪 **Tested against real servers** | The container acceptance suite runs against Gravitino `1.1.1`, `1.2.0`, `1.2.1`, `1.3.0` and `1.3.1` (`.github/gravitino-versions.txt`) |
-| 🧱 **Version gates, not opaque 400s** | One build serves every supported server version: the schema accepts the union and a runtime gate refuses a value or an endpoint an older server does not have with a diagnostic naming the required version (`Gravitino >= 1.2.0` or `>= 1.3.1`) |
+| 🧪 **Tested against real servers** | The container acceptance suite runs against Gravitino `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0` (`.github/gravitino-versions.txt`) |
+| 🧱 **Version gates, not opaque 400s** | One build serves every supported server version: the schema accepts the union and a runtime gate refuses a value or an endpoint an older server does not have with a diagnostic naming the required version (`Gravitino >= 1.2.0` or `>= 1.3.1`), and names the replacement for an endpoint 2.0.0 removed |
 | 🔐 **Verifiable supply chain** | GPG-signed release tags, signed `SHA256SUMS`, SLSA build provenance, SPDX SBOM and the Terraform registry manifest in every release |
 | ⚡ **Modern internals** | terraform-plugin-framework v1.19.0 (plugin protocol 6.0), Go 1.27.4, Docker/Podman acceptance harness against a real server |
 
@@ -129,7 +129,7 @@ export GRAVITINO_PASSWORD="admin"
 | | |
 |---|---|
 | Terraform | 1.0 or later (plugin protocol 6.0, see [`terraform-registry-manifest.json`](./terraform-registry-manifest.json)) |
-| Gravitino | API v1.3.0, with the v1.3.1 additions and runtime gates for the older releases; acceptance-tested against `1.1.1`, `1.2.0`, `1.2.1`, `1.3.0` and `1.3.1` (`.github/gravitino-versions.txt`) |
+| Gravitino | API v1.3.0, with the v1.3.1 additions, runtime gates for the older releases and the 2.0.0 removals; acceptance-tested against `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0` (`.github/gravitino-versions.txt`) |
 | Go (to build from source) | 1.27.4 |
 
 Some capabilities depend on server-side configuration and only work once the matching Gravitino
@@ -140,35 +140,50 @@ its own error (HTTP 405 or 404), which the provider surfaces. See
 
 ### Supported Gravitino versions
 
-One provider build supports Gravitino **1.1.1, 1.2.0, 1.2.1, 1.3.0 and 1.3.1**. The provider asks
+One provider build supports Gravitino **1.1.1 through 2.0.0**. The provider asks
 the server for its version once, when it is configured (`GET /api/version`). A resource or data
 source that a later release introduced fails on an older server with an explicit diagnostic naming
 the required version (`requires Gravitino >= 1.2.0` or `>= 1.3.0`), never with the server's opaque
-`404`/`400`. Version-restricted attributes and data sources say so in their schema description.
+`404`/`400`. A surface that 2.0.0 removed fails the same way, naming the release and what replaced
+it. Version-restricted attributes and data sources say so in their schema description.
 
-| Capability | 1.1.1 | 1.2.0 | 1.2.1 | 1.3.0 | 1.3.1 |
-|---|---|---|---|---|---|
-| `gravitino_function`, `gravitino_function`/`gravitino_functions` data sources | rejected | supported | supported | supported | supported |
-| `gravitino_view`, `gravitino_view`/`gravitino_views` data sources | rejected | rejected | rejected | supported | supported |
-| `gravitino_idp_user`, `gravitino_idp_group` and their data sources | rejected | rejected | rejected | supported when the IDP plugin is enabled | supported when the IDP plugin is enabled |
-| `gravitino_principal` data source | rejected | rejected | rejected | supported | supported (`service_admin`) |
-| `gravitino_health`, `gravitino_liveness`, `gravitino_readiness` data sources | rejected | rejected | rejected | supported | supported |
-| `gravitino_role` update of `securable_objects` | rejected (create/read/delete still work) | supported | supported | supported | supported |
-| `gravitino_owner.owner_type = GROUP` | rejected | rejected | rejected | supported | supported |
-| `gravitino_role` `FUNCTION` object type and the function privileges | rejected | rejected | rejected | supported | supported |
+CI acceptance-tests `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`
+(`.github/gravitino-versions.txt`); `1.2.0` is still accepted by the gates but falls outside the
+tested window.
+
+| Capability | 1.1.1 | 1.2.0 | 1.2.1 | 1.3.0 | 1.3.1 | 2.0.0 |
+|---|---|---|---|---|---|---|
+| `gravitino_function`, `gravitino_function`/`gravitino_functions` data sources | rejected | supported | supported | supported | supported | supported |
+| `gravitino_view`, `gravitino_view`/`gravitino_views` data sources | rejected | rejected | rejected | supported | supported | supported |
+| `gravitino_idp_user`, `gravitino_idp_group` and their data sources | rejected | rejected | rejected | supported when the IDP plugin is enabled | supported when the IDP plugin is enabled | supported when the IDP plugin is enabled |
+| `gravitino_principal` data source | rejected | rejected | rejected | supported | supported (`service_admin`) | supported (`service_admin`) |
+| `gravitino_health`, `gravitino_liveness`, `gravitino_readiness` data sources | rejected | rejected | rejected | supported | supported | supported |
+| `gravitino_role` update of `securable_objects` | rejected (create/read/delete still work) | supported | supported | supported | supported | supported |
+| `gravitino_owner.owner_type = GROUP` | rejected | rejected | rejected | supported | supported | supported |
+| `gravitino_role` `FUNCTION` object type and the function privileges | rejected | rejected | rejected | supported | supported | supported |
 
 The v1.3.1 additions are gated the same way:
 
-| Capability | 1.3.0 | 1.3.1 |
-|---|---|---|
-| `gravitino_policy.supported_object_types` (`VIEW`, `FUNCTION`) | rejected at create/update | accepted |
-| `gravitino_statistics` / `gravitino_credentials` `resource_type`, and `gravitino_tag_association` / `gravitino_policy_association` / `gravitino_object_tags` / `gravitino_object_policies` `object_type` (`VIEW`, and `FUNCTION` for policies) | rejected with an explicit diagnostic | accepted |
-| `gravitino_table` index `index_type` (`data_skipping_minmax`, `data_skipping_bloom_filter`, `data_skipping_set`) and index `properties` | rejected at create (an index change replaces the table) | accepted |
-| `gravitino_table` / `gravitino_view` column type `external` (`{"type":"external","catalogString":"..."}`) | rejected at create/update | accepted |
-| `gravitino_principal.service_admin` | always `false` | reported |
-| `gravitino_iceberg_rest_service` data source | endpoint does not exist | returns `uri`, or `null` when the service is unavailable |
-| `gravitino_catalog_connection_test`, existing-catalog variant | endpoint does not exist | supported |
-| `gravitino_catalog_connection_test`, proposed-configuration variant | supported | supported |
+| Capability | 1.3.0 | 1.3.1 | 2.0.0 |
+|---|---|---|---|
+| `gravitino_policy.supported_object_types` (`VIEW`, `FUNCTION`) | rejected at create/update | accepted | accepted, but no longer filters which objects the policy applies to |
+| `gravitino_statistics` / `gravitino_credentials` `resource_type`, and `gravitino_tag_association` / `gravitino_policy_association` / `gravitino_object_tags` / `gravitino_object_policies` `object_type` (`VIEW`, and `FUNCTION` for policies) | rejected with an explicit diagnostic | accepted | accepted for the tag, statistics and credentials surfaces; the policy-association surfaces are not available (see below) |
+| `gravitino_table` index `index_type` (`data_skipping_minmax`, `data_skipping_bloom_filter`, `data_skipping_set`) and index `properties` | rejected at create (an index change replaces the table) | accepted | accepted |
+| `gravitino_table` / `gravitino_view` column type `external` (`{"type":"external","catalogString":"..."}`) | rejected at create/update | accepted | accepted |
+| `gravitino_principal.service_admin` | always `false` | reported | reported |
+| `gravitino_iceberg_rest_service` data source | endpoint does not exist | returns `uri`, or `null` when the service is unavailable | returns `uri`, or `null` when the service is unavailable |
+| `gravitino_catalog_connection_test`, existing-catalog variant | endpoint does not exist | supported | supported |
+| `gravitino_catalog_connection_test`, proposed-configuration variant | supported | supported | supported |
+
+Gravitino 2.0.0 selects policies through tags, so the direct-association surfaces are removed:
+
+| Capability | 2.0.0 |
+|---|---|
+| `gravitino_policy_association` | rejected with an explicit diagnostic: use `gravitino_tag_association` |
+| `gravitino_policy_objects` data source | rejected with an explicit diagnostic: use `gravitino_tag_objects` |
+
+The `gravitino_secrets` data source is supported from 2.0.0, which shipped the secrets API (the
+1.4 line never released).
 
 ## Authentication
 
@@ -460,10 +475,10 @@ registered to the releasing account.
 
 | Command | What it runs |
 |---|---|
-| `make test` | The unit and schema suite plus the mock acceptance tests, which skip themselves without `TF_ACC`: 609 tests run, 91 skipped |
+| `make test` | The unit and schema suite plus the mock acceptance tests, which skip themselves without `TF_ACC`: 923 tests run, 99 skipped |
 | `make testacc` | The same suite with `TF_ACC=1`, so the `TestAcc*` mock acceptance tests run too |
 | `make testacc-docker` | The full suite in a Go container against Gravitino in Docker on `GRAVITINO_VERSION` (default `1.3.0`); tests for a newer-only feature skip themselves on an older server |
-| `make testacc-matrix` | `testacc-docker` once per supported server version (`.github/gravitino-versions.txt`: `1.1.1`, `1.2.0`, `1.2.1`, `1.3.0` and `1.3.1`) |
+| `make testacc-matrix` | `testacc-docker` once per supported server version (`.github/gravitino-versions.txt`: `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`) |
 | `make testacc-live` | Starts Gravitino with `podman compose` and runs the 26 `TestLiveAcc*` tests against it — a real server, no HTTP mock |
 | `make testacc-live-filter F=<TestName>` | One live test, e.g. `F=TestLiveAccMetalakeResource` |
 
@@ -587,7 +602,8 @@ through for an opaque `400` (or calling an endpoint that does not exist yet). Up
 or drop the value — see [Supported Gravitino versions](#supported-gravitino-versions).
 
 **`gravitino_secrets` fails on my server.**
-The secrets API only exists on Gravitino 1.4 or newer; the data source needs that server.
+The secrets API first shipped in Gravitino 2.0.0 (the 1.4 line never released); the data source
+needs that server or newer.
 
 **Table, view, function, partition or statistics operations are rejected by a fileset catalog.**
 Those need a lakehouse catalog (Hive or Iceberg); a fileset catalog rejects those operations.
@@ -605,7 +621,7 @@ Read and delete are idempotent: an object that disappeared out of band is remove
 instead of erroring.
 
 **Which server version should I run?**
-CI exercises `1.1.1`, `1.2.0`, `1.2.1`, `1.3.0` and `1.3.1`; `.github/gravitino-versions.txt` is
+CI exercises `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`; `.github/gravitino-versions.txt` is
 the single source of truth and is read by both the CI matrix and `make testacc-matrix`.
 
 ## Security, contributing and support

@@ -98,7 +98,7 @@ The suite is deliberately layered; each layer catches what the previous one cann
   [contributing/live-acceptance-tests.md](../contributing/live-acceptance-tests.md).
 - **The version matrix** runs the acceptance suite once per entry in
   [`.github/gravitino-versions.txt`](./gravitino-versions.txt) — currently Gravitino `1.1.1`,
-  `1.2.0`, `1.2.1`, `1.3.0` and `1.3.1`. Adding a supported server version is a one-line change
+  `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`. Adding a supported server version is a one-line change
   there. Tests for features that only exist in a newer server (for example
   `TestLiveAccCatalogConnectionTestExisting`, which needs 1.3.1, or the principal/health data
   sources, which need 1.3.0) skip themselves on older versions instead of failing.
@@ -122,9 +122,9 @@ renders README.md's badge and block from — and fails, naming each scope below 
 acceptance container on
 the newest supported server (`GRAVITINO_VERSION` read from `.github/gravitino-versions.txt`), so
 the floor is never compared against a unit-only number or a 1.3.0 run, and the published block
-cannot drift. On `main` the same gate runs again inside the newest (`1.3.1`) acceptance-matrix
+cannot drift. On `main` the same gate runs again inside the newest (`2.0.0`) acceptance-matrix
 cell — read as `latest` from [`.github/gravitino-versions.txt`](./gravitino-versions.txt) — while
-the older cells are not gated: they skip the 1.3.1-gated tests, so a floor calibrated on the newest
+the older cells are not gated: they skip the version-gated tests, so a floor calibrated on the newest
 server would fail them for the wrong reason. The gate fails closed: an absent profile, a scope
 named in the baseline that the profile does not report, and a missing, misspelled or stray
 `floor_*` are configuration errors (exit 2), never a pass.
@@ -222,7 +222,7 @@ chore(ci): bump golangci-lint
    example validator, the docs-drift check, and the unit tests with `-race`. A pull request
    also runs the acceptance container, the merged-coverage gate and the README/baseline drift
    check (the `Coverage` check); the acceptance matrix runs only on pushes to `main`, where the
-   newest (`1.3.1`) cell repeats the coverage gate.
+   newest (`2.0.0`) cell repeats the coverage gate.
 8. The maintainer reviews the change; address the comments and push follow-ups to the
    same branch. `.github/CODEOWNERS` currently reads `* @caberdo`, naming the
    organization rather than a user or team, so GitHub's code-owner rule has no effective
