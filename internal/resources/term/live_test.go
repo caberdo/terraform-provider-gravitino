@@ -50,7 +50,9 @@ data "gravitino_term" "this" {
 
 data "gravitino_terms" "this" {
   metalake      = gravitino_metalake.this.name
-  name_contains = %[2]q
+  # Referencing the resource makes the data source wait for the create; with a
+  # literal the read can run first and legitimately return no terms.
+  name_contains = gravitino_term.this.name
 }
 
 data "gravitino_term_revision" "this" {
@@ -90,7 +92,9 @@ data "gravitino_term" "this" {
 
 data "gravitino_terms" "this" {
   metalake      = gravitino_metalake.this.name
-  name_contains = %[2]q
+  # Referencing the resource makes the data source wait for the create; with a
+  # literal the read can run first and legitimately return no terms.
+  name_contains = gravitino_term.this.name
 }
 
 data "gravitino_term_revision" "this" {
@@ -137,6 +141,9 @@ data "gravitino_term_revision" "this" {
 				ImportState:       true,
 				ImportStateId:     mlName + "." + termName,
 				ImportStateVerify: true,
+				// The server returns publication metadata only on the create or
+				// update response; a GET omits it, so an import cannot rebuild it.
+				ImportStateVerifyIgnore: []string{"publication"},
 			},
 		},
 	})

@@ -52,6 +52,23 @@ func objectPath(metalake, objectType, objectFullName string) string {
 	return metalakePath(metalake) + "/objects/" + url.PathEscape(objectType) + "/" + url.PathEscape(objectFullName)
 }
 
+// tagPoliciesPath builds /metalakes/{metalake}/tags/{tag}/policies, the
+// collection of policies associated with a tag (Gravitino >= 2.0.0).
+func tagPoliciesPath(metalake, tag string) string {
+	return entityPath(metalake, "tags", tag) + "/policies"
+}
+
+// tagPolicyPath builds /metalakes/{metalake}/tags/{tag}/policies/{policy}.
+func tagPolicyPath(metalake, tag, policy string) string {
+	return tagPoliciesPath(metalake, tag) + "/" + url.PathEscape(policy)
+}
+
+// policyTagsPath builds /metalakes/{metalake}/policies/{policy}/tags, the tags
+// that select a policy (Gravitino >= 2.0.0).
+func policyTagsPath(metalake, policy string) string {
+	return entityPath(metalake, "policies", policy) + "/tags"
+}
+
 // kbArticlesPath builds /metalakes/{metalake}/kb-articles.
 func kbArticlesPath(metalake string) string {
 	return collectionPath(metalake, "kb-articles")
@@ -65,6 +82,17 @@ func kbArticlePath(metalake, article string) string {
 // jobRunsPath builds /metalakes/{metalake}/jobs/runs.
 func jobRunsPath(metalake string) string {
 	return metalakePath(metalake) + "/jobs/runs"
+}
+
+// semanticModelsPath builds
+// /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models.
+func semanticModelsPath(metalake, catalog, schema string) string {
+	return catalogCollectionPath(metalake, catalog, schema, "semantic-models")
+}
+
+// semanticModelPath builds .../semantic-models/{semanticModel}.
+func semanticModelPath(metalake, catalog, schema, name string) string {
+	return catalogEntityPath(metalake, catalog, schema, "semantic-models", name)
 }
 
 // jobRunPath builds /metalakes/{metalake}/jobs/runs/{jobID}.

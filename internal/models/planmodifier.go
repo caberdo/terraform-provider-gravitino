@@ -8,6 +8,39 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
+// PolicyTypeRequiresReplacePlanModifier forces a replacement when the
+// canonical policy type changes. Policies have no update request that changes
+// their type, but the configured spelling may differ from the canonical
+// lower-case form the API returns: known values are matched case-insensitively,
+// so a case-only change must not replace a policy.
+type PolicyTypeRequiresReplacePlanModifier struct{}
+
+// PolicyTypeRequiresReplace returns the plan modifier for the policy_type
+// attribute.
+func PolicyTypeRequiresReplace() planmodifier.String {
+	return PolicyTypeRequiresReplacePlanModifier{}
+}
+
+// Description describes the plan modifier.
+func (m PolicyTypeRequiresReplacePlanModifier) Description(_ context.Context) string {
+	return "Replaces the policy only when its canonical policy type changes."
+}
+
+// MarkdownDescription describes the plan modifier in Markdown.
+func (m PolicyTypeRequiresReplacePlanModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+// PlanModifyString implements planmodifier.String.
+func (m PolicyTypeRequiresReplacePlanModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.PlanValue.IsNull() || req.PlanValue.IsUnknown() || req.StateValue.IsNull() || req.StateValue.IsUnknown() {
+		return
+	}
+	if CanonicalPolicyType(req.PlanValue.ValueString()) != CanonicalPolicyType(req.StateValue.ValueString()) {
+		resp.RequiresReplace = true
+	}
+}
+
 // CompoundIDPlanModifier keeps the computed compound id of a resource in state
 // while all of its components are unchanged, and marks the id unknown when a
 // component changes so the id can be recomputed during apply.

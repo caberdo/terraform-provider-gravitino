@@ -2,12 +2,46 @@ package domain_test
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/gravitino/terraform-provider-gravitino/internal/acceptance"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
+
+// checkDomainNames asserts that the list contains every wanted domain without
+// pinning the total. A Gravitino 2.0.0 metalake already holds the built-in
+// "General" domain, and a live server may keep domains other tests created, so
+// an exact count is not stable; membership of the created domains is.
+func checkDomainNames(resourceName string, want ...string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[resourceName]
+		if !ok {
+			return fmt.Errorf("resource %s not found in state", resourceName)
+		}
+
+		count, err := strconv.Atoi(rs.Primary.Attributes["domains.#"])
+		if err != nil {
+			return fmt.Errorf("reading domains.# of %s: %w", resourceName, err)
+		}
+
+		got := make([]string, 0, count)
+		present := make(map[string]struct{}, count)
+		for i := 0; i < count; i++ {
+			name := rs.Primary.Attributes[fmt.Sprintf("domains.%d.name", i)]
+			got = append(got, name)
+			present[name] = struct{}{}
+		}
+		for _, name := range want {
+			if _, ok := present[name]; !ok {
+				return fmt.Errorf("%s does not list domain %q; listed %d domain(s): %v", resourceName, name, count, got)
+			}
+		}
+		return nil
+	}
+}
 
 // TestLiveAccDomainResource exercises the domain resource against a real
 // Gravitino 2.0.0 server: create with a new backing tag, publish, nest a child
@@ -120,8 +154,9 @@ resource "gravitino_domain" "child" {
 					resource.TestCheckResourceAttr("gravitino_domain.child", "parent", topName),
 					resource.TestCheckResourceAttr("gravitino_domain.child", "status", "published"),
 					resource.TestCheckResourceAttrSet("gravitino_domain.top", "audit.creator"),
-					// The list includes both the top-level domain and its child.
-					resource.TestCheckResourceAttr("data.gravitino_domains.all", "domains.#", "2"),
+					// The list includes both the created domains; the metalake may
+					// also hold the built-in "General" domain, so do not pin a total.
+					checkDomainNames("data.gravitino_domains.all", topName, childName),
 					resource.TestCheckResourceAttr("data.gravitino_domain.top", "status", "published"),
 					resource.TestCheckResourceAttr("data.gravitino_domain.top", "backing_tag.name", topTag),
 					resource.TestCheckResourceAttr("data.gravitino_domain_objects.top", "objects.#", "0"),

@@ -34,6 +34,7 @@ import (
 	dsschema "github.com/gravitino/terraform-provider-gravitino/internal/datasources/schema"
 	dssecretproviders "github.com/gravitino/terraform-provider-gravitino/internal/datasources/secret_providers"
 	dssecrets "github.com/gravitino/terraform-provider-gravitino/internal/datasources/secrets"
+	dssemanticmodel "github.com/gravitino/terraform-provider-gravitino/internal/datasources/semantic_model"
 	dsstatistics "github.com/gravitino/terraform-provider-gravitino/internal/datasources/statistics"
 	dstable "github.com/gravitino/terraform-provider-gravitino/internal/datasources/table"
 	dstag "github.com/gravitino/terraform-provider-gravitino/internal/datasources/tag"
@@ -60,6 +61,7 @@ import (
 	rspolicy "github.com/gravitino/terraform-provider-gravitino/internal/resources/policy"
 	rsrole "github.com/gravitino/terraform-provider-gravitino/internal/resources/role"
 	rsschema "github.com/gravitino/terraform-provider-gravitino/internal/resources/schema"
+	rssemanticmodel "github.com/gravitino/terraform-provider-gravitino/internal/resources/semantic_model"
 	rsstatistics "github.com/gravitino/terraform-provider-gravitino/internal/resources/statistics"
 	rstable "github.com/gravitino/terraform-provider-gravitino/internal/resources/table"
 	rstag "github.com/gravitino/terraform-provider-gravitino/internal/resources/tag"
@@ -527,6 +529,7 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dstag.NewGetDataSource,
 		dstag.NewObjectTagsDataSource,
 		dstag.NewTagObjectsDataSource,
+		dstag.NewTagPoliciesDataSource,
 		dsterm.New,
 		dsterm.NewTermsDataSource,
 		dsterm.NewBindingsDataSource,
@@ -554,6 +557,7 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dspolicy.NewDataSource,
 		dspolicy.NewObjectPoliciesDataSource,
 		dspolicy.NewPolicyObjectsDataSource,
+		dspolicy.NewPolicyTagsDataSource,
 		dsdomain.NewListDataSource,
 		dsdomain.NewDataSource,
 		dsdomain.NewDomainObjectsDataSource,
@@ -577,6 +581,12 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dskbarticle.NewDataSource,
 		dskbarticle.NewTermsDataSource,
 		dskbarticle.NewObjectsDataSource,
+		dssemanticmodel.NewListDataSource,
+		dssemanticmodel.NewDataSource,
+		dssemanticmodel.NewOssieDataSource,
+		dssemanticmodel.NewRevisionsDataSource,
+		dssemanticmodel.NewMetricsDataSource,
+		dssemanticmodel.NewDatasetsDataSource,
 	}
 }
 
@@ -594,6 +604,7 @@ func (p *GravitinoProvider) Resources(_ context.Context) []func() resource.Resou
 		rstable.NewTableResource,
 		rstag.New,
 		rstag.NewAssociation,
+		rstag.NewPolicyAssociation,
 		rsterm.New,
 		rstopic.NewTopicResource,
 		rsview.NewViewResource,
@@ -610,5 +621,7 @@ func (p *GravitinoProvider) Resources(_ context.Context) []func() resource.Resou
 		rsidpuser.New,
 		rsidpgroup.New,
 		rskbarticle.NewKbArticleResource,
+		rssemanticmodel.New,
+		rssemanticmodel.NewOssie,
 	}
 }

@@ -102,7 +102,7 @@ func allObjectTypes() types.Set {
 }
 
 func baseModel() res.PolicyResourceModel {
-	return res.PolicyResourceModel{
+	model := res.PolicyResourceModel{
 		Metalake:             types.StringValue("my_test_metalake"),
 		Name:                 types.StringValue("my_policy1"),
 		Comment:              types.StringValue("This is a test policy"),
@@ -113,6 +113,14 @@ func baseModel() res.PolicyResourceModel {
 		CustomRules:          types.MapValueMust(types.StringType, map[string]attr.Value{"rule1": types.StringValue("123")}),
 		Audit:                types.ObjectNull(res.AuditAttrTypes),
 	}
+	model.IcebergCompaction = types.ObjectNull(models.PolicyIcebergCompactionAttrTypes())
+	model.IcebergOrphanFileRemoval = types.ObjectNull(models.PolicyIcebergOrphanFileRemovalAttrTypes())
+	model.IcebergRewriteManifests = types.ObjectNull(models.PolicyIcebergRewriteManifestsAttrTypes())
+	model.IcebergSnapshotExpiration = types.ObjectNull(models.PolicyIcebergSnapshotExpirationAttrTypes())
+	model.RowFilter = types.ObjectNull(models.PolicyRowFilterAttrTypes())
+	model.ColumnMask = types.ObjectNull(models.PolicyColumnMaskAttrTypes())
+	model.AccessControl = types.ObjectNull(models.PolicyAccessControlAttrTypes())
+	return model
 }
 
 // TestPolicyResourceModelsMatchSchema keeps both Terraform models and the
@@ -394,7 +402,7 @@ func TestPolicyResource_Create(t *testing.T) {
 		"enabled":    false,
 		"content": map[string]any{
 			"customRules":          map[string]any{"rule1": "123"},
-			"supportedObjectTypes": []any{"CATALOG", "SCHEMA", "TABLE", "FILESET", "TOPIC", "MODEL"},
+			"supportedObjectTypes": []any{"CATALOG", "FILESET", "MODEL", "SCHEMA", "TABLE", "TOPIC"},
 			"properties":           map[string]any{"key1": "value1"},
 		},
 	}, body)
@@ -804,7 +812,7 @@ func TestPolicyResource_UpdateContent(t *testing.T) {
 		"policyType": "custom",
 		"newContent": map[string]any{
 			"customRules":          map[string]any{"rule1": "456"},
-			"supportedObjectTypes": []any{"CATALOG", "SCHEMA", "TABLE", "FILESET", "TOPIC", "MODEL"},
+			"supportedObjectTypes": []any{"CATALOG", "FILESET", "MODEL", "SCHEMA", "TABLE", "TOPIC"},
 			"properties":           map[string]any{"key1": "new_value1", "key2": "new_value2"},
 		},
 	}}, updates)
