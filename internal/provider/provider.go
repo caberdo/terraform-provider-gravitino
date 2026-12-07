@@ -34,6 +34,7 @@ import (
 	dsstatistics "github.com/gravitino/terraform-provider-gravitino/internal/datasources/statistics"
 	dstable "github.com/gravitino/terraform-provider-gravitino/internal/datasources/table"
 	dstag "github.com/gravitino/terraform-provider-gravitino/internal/datasources/tag"
+	dsterm "github.com/gravitino/terraform-provider-gravitino/internal/datasources/term"
 	dstopic "github.com/gravitino/terraform-provider-gravitino/internal/datasources/topic"
 	dsuser "github.com/gravitino/terraform-provider-gravitino/internal/datasources/user"
 	dsview "github.com/gravitino/terraform-provider-gravitino/internal/datasources/view"
@@ -57,6 +58,7 @@ import (
 	rsstatistics "github.com/gravitino/terraform-provider-gravitino/internal/resources/statistics"
 	rstable "github.com/gravitino/terraform-provider-gravitino/internal/resources/table"
 	rstag "github.com/gravitino/terraform-provider-gravitino/internal/resources/tag"
+	rsterm "github.com/gravitino/terraform-provider-gravitino/internal/resources/term"
 	rstopic "github.com/gravitino/terraform-provider-gravitino/internal/resources/topic"
 	rsuser "github.com/gravitino/terraform-provider-gravitino/internal/resources/user"
 	rsview "github.com/gravitino/terraform-provider-gravitino/internal/resources/view"
@@ -520,6 +522,11 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dstag.NewGetDataSource,
 		dstag.NewObjectTagsDataSource,
 		dstag.NewTagObjectsDataSource,
+		dsterm.New,
+		dsterm.NewTermsDataSource,
+		dsterm.NewBindingsDataSource,
+		dsterm.NewHierarchyDataSource,
+		dsterm.NewRevisionDataSource,
 		dsview.NewViewsDataSource,
 		dsview.NewViewDataSource,
 		dsfunction.NewFunctionsDataSource,
@@ -573,6 +580,7 @@ func (p *GravitinoProvider) Resources(_ context.Context) []func() resource.Resou
 		rstable.NewTableResource,
 		rstag.New,
 		rstag.NewAssociation,
+		rsterm.New,
 		rstopic.NewTopicResource,
 		rsview.NewViewResource,
 		rsfunction.New,
