@@ -478,3 +478,182 @@ func stringList(values ...string) types.List {
 	}
 	return types.ListValueMust(types.StringType, elements)
 }
+
+// TestKbArticleDataSourceReadCompletesPaginatedBindings proves the get data
+// source follows a truncated metadata preview through the binding endpoints.
+func TestKbArticleDataSourceReadCompletesPaginatedBindings(t *testing.T) {
+	ctx := context.Background()
+	var termOffsets, objectOffsets int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch r.URL.Path {
+		case "/api/metalakes/ml/kb-articles/revenue-guide":
+			metadata := testMetadata()
+			metadata.TermsHasMore = true
+			metadata.ObjectsHasMore = true
+			_ = json.NewEncoder(w).Encode(models.ArticleResponse{Code: 0, Article: metadata})
+		case "/api/metalakes/ml/kb-articles/revenue-guide/content":
+			_ = json.NewEncoder(w).Encode(models.ArticleContentResponse{Code: 0, Body: models.ArticleBody{Format: "MARKDOWN", Content: "body"}, RevisionToken: "rev"})
+		case "/api/metalakes/ml/kb-articles/revenue-guide/terms":
+			termOffsets++
+			if r.URL.Query().Get("offset") == "" {
+				_ = json.NewEncoder(w).Encode(models.ArticleTermBindingsResponse{Code: 0, Terms: []models.ArticleTerm{{Name: "net-revenue", Status: "APPROVED"}}, HasMore: true})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(models.ArticleTermBindingsResponse{Code: 0, Terms: []models.ArticleTerm{{Name: "revenue-recognition", Status: "APPROVED"}}})
+		case "/api/metalakes/ml/kb-articles/revenue-guide/objects":
+			objectOffsets++
+			if r.URL.Query().Get("offset") == "" {
+				_ = json.NewEncoder(w).Encode(models.ArticleAssetBindingsResponse{Code: 0, Objects: []models.ArticleObjectIdentifier{{Type: "TABLE", Namespace: []string{"iceberg", "sales"}, Name: "orders"}}, HasMore: true})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(models.ArticleAssetBindingsResponse{Code: 0, Objects: []models.ArticleObjectIdentifier{{Type: "COLUMN", Namespace: []string{"iceberg", "sales", "orders"}, Name: "total.amount"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	d := newDataSource(t, kb_article.NewDataSource, server.URL)
+	schemaObj := dataSourceSchema(t, d)
+	config := getDataSourceConfig(schemaObj)
+	configObj, _ := types.ObjectValueFrom(ctx, dataSourceObjectType(t, schemaObj).AttributeTypes(), config)
+	configVal, _ := configObj.ToTerraformValue(ctx)
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: schemaObj}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: schemaObj, Raw: configVal}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+	var state models.KbArticleDataSourceTFModel
+	if diags := resp.State.Get(ctx, &state); diags.HasError() {
+		t.Fatalf("failed to read state: %v", diags)
+	}
+	if terms := setStrings(state.Terms); len(terms) != 2 {
+		t.Errorf("terms = %v, want both pages", terms)
+	}
+	var diags diag.Diagnostics
+	if objects := models.ArticleObjectsFromList(ctx, state.Objects, &diags); len(objects) != 2 {
+		t.Errorf("objects = %d, want both pages", len(objects))
+	}
+	if termOffsets != 2 || objectOffsets != 2 {
+		t.Errorf("binding requests = %d terms / %d objects, want 2 each", termOffsets, objectOffsets)
+	}
+}
+
+// TestKbArticleDataSourceReadReportsErrors covers the API failure paths of the
+// get, list and binding data sources.
+func TestKbArticleDataSourceReadReportsErrors(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name        string
+		constructor func() datasource.DataSource
+		config      func(dschema.Schema) any
+		handler     http.HandlerFunc
+	}{
+		{
+			name:        "get metadata",
+			constructor: kb_article.NewDataSource,
+			config: func(schemaObj dschema.Schema) any {
+				return getDataSourceConfig(schemaObj)
+			},
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "boom", http.StatusInternalServerError)
+			},
+		},
+		{
+			name:        "get content",
+			constructor: kb_article.NewDataSource,
+			config: func(schemaObj dschema.Schema) any {
+				return getDataSourceConfig(schemaObj)
+			},
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+				if strings.HasSuffix(r.URL.Path, "/content") {
+					http.Error(w, "boom", http.StatusInternalServerError)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(models.ArticleResponse{Code: 0, Article: testMetadata()})
+			},
+		},
+		{
+			name:        "list",
+			constructor: kb_article.NewListDataSource,
+			config: func(schemaObj dschema.Schema) any {
+				return models.KbArticlesDataSourceTFModel{
+					Metalake:          types.StringValue("ml"),
+					Q:                 types.StringNull(),
+					Domain:            types.StringNull(),
+					Status:            types.StringNull(),
+					Owner:             types.StringNull(),
+					Term:              types.StringNull(),
+					ObjectType:        types.StringNull(),
+					Namespace:         types.ListNull(types.StringType),
+					Name:              types.StringNull(),
+					IncludeDeprecated: types.BoolNull(),
+					Limit:             types.Int64Null(),
+					Offset:            types.Int64Null(),
+					Articles:          types.ListNull(types.ObjectType{AttrTypes: models.ArticleSummaryAttrTypes()}),
+					HasMore:           types.BoolNull(),
+				}
+			},
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "boom", http.StatusInternalServerError)
+			},
+		},
+		{
+			name:        "terms",
+			constructor: kb_article.NewTermsDataSource,
+			config: func(schemaObj dschema.Schema) any {
+				return models.KbArticleTermsDataSourceTFModel{
+					Metalake: types.StringValue("ml"),
+					Name:     types.StringValue("revenue-guide"),
+					Limit:    types.Int64Null(),
+					Offset:   types.Int64Null(),
+					Terms:    types.ListNull(types.ObjectType{AttrTypes: models.ArticleTermAttrTypes()}),
+					HasMore:  types.BoolNull(),
+				}
+			},
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "boom", http.StatusInternalServerError)
+			},
+		},
+		{
+			name:        "objects",
+			constructor: kb_article.NewObjectsDataSource,
+			config: func(schemaObj dschema.Schema) any {
+				return models.KbArticleObjectsDataSourceTFModel{
+					Metalake: types.StringValue("ml"),
+					Name:     types.StringValue("revenue-guide"),
+					Limit:    types.Int64Null(),
+					Offset:   types.Int64Null(),
+					Objects:  types.ListNull(types.ObjectType{AttrTypes: models.ArticleObjectAttrTypes()}),
+					HasMore:  types.BoolNull(),
+				}
+			},
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "boom", http.StatusInternalServerError)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(tt.handler)
+			defer server.Close()
+
+			d := newDataSource(t, tt.constructor, server.URL)
+			schemaObj := dataSourceSchema(t, d)
+			configObj, _ := types.ObjectValueFrom(ctx, dataSourceObjectType(t, schemaObj).AttributeTypes(), tt.config(schemaObj))
+			configVal, _ := configObj.ToTerraformValue(ctx)
+
+			resp := &datasource.ReadResponse{State: tfsdk.State{Schema: schemaObj}}
+			d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: schemaObj, Raw: configVal}}, resp)
+			if !resp.Diagnostics.HasError() {
+				t.Fatal("expected an error diagnostic")
+			}
+		})
+	}
+}
