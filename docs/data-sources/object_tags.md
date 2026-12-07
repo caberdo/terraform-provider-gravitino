@@ -13,11 +13,20 @@ Lists the tags attached to one metadata object. The result includes tags inherit
 
 ```terraform
 # List the tags attached to a metadata object. The result includes tags
-# inherited from the object's ancestors.
+# inherited from the object's ancestors. `tags` holds the names; `assignments`
+# adds the assignment value each tag carries (Gravitino >= 2.0.0) and whether
+# the association is inherited.
 data "gravitino_object_tags" "orders" {
   metalake         = "example_metalake"
   object_type      = "TABLE"
   object_full_name = "sales.orders"
+}
+
+output "orders_environment" {
+  value = [
+    for assignment in data.gravitino_object_tags.orders.assignments :
+    assignment.value if assignment.name == "environment"
+  ]
 }
 ```
 
@@ -32,4 +41,14 @@ data "gravitino_object_tags" "orders" {
 
 ### Read-Only
 
-- `tags` (List of String) The names of the tags attached to the object, including inherited tags.
+- `assignments` (Attributes List) One entry per attached tag, with the assignment value the server reports. A tag assigned several values yields one entry per value. The value is null for every tag on Gravitino versions before 2.0.0, which have no tag values; tags stays the names-only view on every supported server. (see [below for nested schema](#nestedatt--assignments))
+- `tags` (List of String) The names of the tags attached to the object, including inherited tags. Names only: use assignments for the assignment values.
+
+<a id="nestedatt--assignments"></a>
+### Nested Schema for `assignments`
+
+Read-Only:
+
+- `inherited` (Boolean) Whether the association is inherited from an ancestor of the metadata object. An inherited entry reports the value the ancestor assigned. Null when the server does not report it.
+- `name` (String) The tag name.
+- `value` (String) The assignment value reported for this tag, or null when the tag is attached without a value.

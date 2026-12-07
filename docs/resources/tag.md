@@ -27,6 +27,17 @@ resource "gravitino_tag" "confidential" {
     "retention"      = "90d"
   }
 }
+
+# Gravitino >= 2.0.0: constrain the values the tag may be assigned with.
+# Omit allowed_values to allow any value; set it to [] to allow only a
+# value-less association. allowed_values is create-only: changing it on an
+# existing tag fails with an explicit diagnostic.
+resource "gravitino_tag" "environment" {
+  metalake       = gravitino_metalake.example.name
+  name           = "environment"
+  comment        = "Deployment environment"
+  allowed_values = ["dev", "staging", "prod"]
+}
 ```
 
 ## Import
@@ -48,11 +59,13 @@ terraform import gravitino_tag.example my_metalake.my_tag
 
 ### Optional
 
+- `allowed_values` (Set of String) The values this tag may be assigned with. Omit the attribute when creating the tag to allow any value; set it to [] to allow the tag only without a value. Create-only: Gravitino's tag update API has no allowedValues change, so changing this attribute on an existing tag fails with an explicit diagnostic, and omitting it later keeps the value already in state. Destroy and recreate the tag to change it (which also drops its existing associations). Requires Gravitino >= 2.0.0: on an older server it must be omitted, is reported as null and the tag accepts any value.
 - `comment` (String) A comment or description for the tag. Set it to an empty string to clear an existing comment; omitting the attribute leaves the server value untouched.
 - `properties` (Map of String) A map of key-value properties for the tag. Removing a property from the map removes it on the server; only keys that appear in this map are written to state. Omit the attribute to keep the current properties, or set it to {} to remove all of them.
 
 ### Read-Only
 
+- `assignment_values` (Set of String) The values assigned to the tag in the current metadata object context, as reported by the server. Null when the server reports no assignment context (a tag read on its own). Always null on Gravitino versions before 2.0.0, which have no tag values.
 - `audit` (Object) Audit information for the tag. Gravitino rewrites lastModifier/lastModifiedTime on every update, so this stays unknown in the plan and is written on every read. (see [below for nested schema](#nestedatt--audit))
 - `id` (String) Composite identifier in the format 'metalake.tag_name'. It changes when the tag is renamed.
 - `inherited` (Boolean) Whether the tag is inherited from a parent metadata object. Null when the server does not report it.

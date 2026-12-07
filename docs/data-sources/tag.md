@@ -28,6 +28,8 @@ data "gravitino_tag" "example" {
 
 ### Read-Only
 
+- `allowed_values` (Set of String) The values this tag may be assigned with. Null means any value is allowed, and an empty set means the tag can only be assigned without a value. Always null on Gravitino versions before 2.0.0.
+- `assignment_values` (Set of String) The values assigned to the tag in the current metadata object context, as reported by the server. Null when the server reports no assignment context. Always null on Gravitino versions before 2.0.0.
 - `audit` (Object) Audit information for the tag. (see [below for nested schema](#nestedatt--audit))
 - `comment` (String) The tag comment.
 - `inherited` (Boolean) Whether the tag is inherited from a parent metadata object. Null when the server does not report it.
