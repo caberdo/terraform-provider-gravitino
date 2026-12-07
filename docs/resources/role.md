@@ -115,7 +115,7 @@ Required:
 
 - `full_name` (String) The full name of the securable object, relative to the metalake (without the metalake prefix): the metalake name itself for a METALAKE (e.g. 'my_metalake'), 'my_catalog' for a CATALOG, 'my_catalog.my_schema' for a SCHEMA and 'my_catalog.my_schema.my_table' for a TABLE. Gravitino rejects a metalake prefix on anything but a METALAKE with HTTP 400 IllegalNamespaceException (e.g. 'my_metalake.my_catalog' for a CATALOG).
 - `privileges` (Attributes Set) The privileges for the securable object. Gravitino requires at least one privilege per securable object. (see [below for nested schema](#nestedatt--securable_objects--privileges))
-- `type` (String) The type of the securable object: METALAKE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, FUNCTION, TAG, POLICY or JOB_TEMPLATE. FUNCTION requires Gravitino >= 1.3.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.
+- `type` (String) The type of the securable object: METALAKE, DOMAIN, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, SEMANTIC_MODEL, ONTOLOGY, FUNCTION, TAG, POLICY or JOB_TEMPLATE. FUNCTION requires Gravitino >= 1.3.0, and DOMAIN, SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.
 
 <a id="nestedatt--securable_objects--privileges"></a>
 ### Nested Schema for `securable_objects.privileges`
@@ -123,7 +123,7 @@ Required:
 Required:
 
 - `condition` (String) The privilege condition, ALLOW or DENY. Gravitino always serialises it lower case; this provider reports the canonical upper-case spelling in the state.
-- `name` (String) The privilege name, e.g. SELECT_TABLE. The function privileges REGISTER_FUNCTION, EXECUTE_FUNCTION and MODIFY_FUNCTION require Gravitino >= 1.3.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.
+- `name` (String) The privilege name, e.g. SELECT_TABLE. The function privileges REGISTER_FUNCTION, EXECUTE_FUNCTION and MODIFY_FUNCTION require Gravitino >= 1.3.0. PROBE_TABLE_LIKE, USE_SECRETS, INCLUDE_CREDENTIAL_SECRETS, VIEW_TAG, VIEW_POLICY, VIEW_SECRET_PROVIDERS, CREATE_VIEW, SELECT_VIEW, CREATE_SEMANTIC_MODEL, USE_SEMANTIC_MODEL, MODIFY_SEMANTIC_MODEL, MANAGE_DOMAIN, USE_DOMAIN, CREATE_ONTOLOGY, USE_ONTOLOGY, MODIFY_ONTOLOGY, VIEW_DEFINITION, CREATE_DEFINITION and MANAGE_DEFINITIONS require Gravitino >= 2.0.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.
 
 
 
