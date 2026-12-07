@@ -158,7 +158,14 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 		}
 		payload = data
 	}
+	return c.doRequestBytes(ctx, method, path, payload, retryable, bodyMediaType)
+}
 
+// doRequestBytes is doRequest for an already encoded body. It exists for the
+// Ossie document endpoints, whose request body is a raw YAML or JSON document
+// rather than a JSON-encoded Gravitino object: re-encoding it would change the
+// media type and lose the YAML representation.
+func (c *Client) doRequestBytes(ctx context.Context, method, path string, payload []byte, retryable bool, bodyMediaType string) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		var bodyReader io.Reader
 		if payload != nil {
@@ -174,7 +181,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 
 		req.Header.Set("Accept", contentType)
 		req.Header.Set("User-Agent", c.userAgent)
-		if body != nil {
+		if payload != nil {
 			req.Header.Set("Content-Type", bodyMediaType)
 		}
 		for key, values := range c.headers {
@@ -438,6 +445,51 @@ func (c *Client) PostIdempotent(ctx context.Context, path string, body, result i
 // media type.
 func (c *Client) postWithMediaType(ctx context.Context, path, bodyMediaType string, body, result interface{}) error {
 	return c.doWithMediaType(ctx, http.MethodPost, path, body, result, false, bodyMediaType)
+}
+
+// postDocument sends a pre-encoded document to an endpoint that parses the body
+// according to bodyMediaType instead of decoding a JSON envelope. The request is
+// never retried: it creates server state.
+func (c *Client) postDocument(ctx context.Context, path, bodyMediaType string, document []byte, result interface{}) error {
+	resp, err := c.doRequestBytes(ctx, http.MethodPost, path, document, false, bodyMediaType)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 400 {
+		return newHTTPError(resp)
+	}
+	if result == nil {
+		return nil
+	}
+	if err := json.NewDecoder(resp.Body).Decode(result); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return fmt.Errorf("failed to decode %s response: %w", path, err)
+	}
+	return nil
+}
+
+// getDocument returns the raw body of a document endpoint and the Content-Type
+// the server chose. The body is not decoded, so a YAML or JSON document reaches
+// the caller byte for byte.
+func (c *Client) getDocument(ctx context.Context, path string) ([]byte, string, error) {
+	resp, err := c.doRequestBytes(ctx, http.MethodGet, path, nil, true, plainContentType)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode >= 400 {
+		return nil, "", newHTTPError(resp)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read %s response: %w", path, err)
+	}
+	return body, resp.Header.Get("Content-Type"), nil
 }
 
 func (c *Client) Put(ctx context.Context, path string, body, result interface{}) error {
