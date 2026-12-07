@@ -30,6 +30,10 @@ const (
 	DefaultTimeout   = 30 * time.Second
 	contentType      = "application/vnd.gravitino.v1+json"
 	plainContentType = "application/json"
+	// tagValuesMediaType selects the value-bearing tag association request of
+	// Gravitino 2.0.0 (tags.yaml: application/vnd.gravitino.v2+json). It is the
+	// Content-Type the server dispatches on, not an Accept header.
+	tagValuesMediaType = "application/vnd.gravitino.v2+json"
 	// maxErrorBodyBytes bounds how much of a non-JSON error body is echoed back
 	// to the user, so a misconfigured URI pointing at a huge page cannot flood
 	// the Terraform output.
@@ -145,7 +149,7 @@ func New(uri string, authProvider auth.AuthProvider, opts ...Option) (*Client, e
 	return c, nil
 }
 
-func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}, retryable bool) (*http.Response, error) {
+func (c *Client) doRequest(ctx context.Context, method, path string, body interface{}, retryable bool, bodyMediaType string) (*http.Response, error) {
 	var payload []byte
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -171,7 +175,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 		req.Header.Set("Accept", contentType)
 		req.Header.Set("User-Agent", c.userAgent)
 		if body != nil {
-			req.Header.Set("Content-Type", plainContentType)
+			req.Header.Set("Content-Type", bodyMediaType)
 		}
 		for key, values := range c.headers {
 			for _, value := range values {
@@ -345,7 +349,15 @@ func drainAndClose(body io.ReadCloser) {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, result interface{}, retryable bool) error {
-	resp, err := c.doRequest(ctx, method, path, body, retryable)
+	return c.doWithMediaType(ctx, method, path, body, result, retryable, plainContentType)
+}
+
+// doWithMediaType is do with an explicit request Content-Type. Gravitino
+// selects some request shapes by media type rather than by endpoint (the
+// value-bearing tag association is the only one today), so the caller names the
+// media type the body is encoded for.
+func (c *Client) doWithMediaType(ctx context.Context, method, path string, body, result interface{}, retryable bool, bodyMediaType string) error {
+	resp, err := c.doRequest(ctx, method, path, body, retryable, bodyMediaType)
 	if err != nil {
 		return err
 	}
@@ -419,6 +431,13 @@ func (c *Client) Post(ctx context.Context, path string, body, result interface{}
 // has no additional effect.
 func (c *Client) PostIdempotent(ctx context.Context, path string, body, result interface{}) error {
 	return c.do(ctx, http.MethodPost, path, body, result, true)
+}
+
+// postWithMediaType sends a non-retried POST whose body is encoded for
+// bodyMediaType. Only use it on an endpoint that selects the request shape by
+// media type.
+func (c *Client) postWithMediaType(ctx context.Context, path, bodyMediaType string, body, result interface{}) error {
+	return c.doWithMediaType(ctx, http.MethodPost, path, body, result, false, bodyMediaType)
 }
 
 func (c *Client) Put(ctx context.Context, path string, body, result interface{}) error {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -42,7 +43,7 @@ func TestObjectTagsDataSource_Metadata(t *testing.T) {
 
 func TestObjectTagsDataSource_Schema(t *testing.T) {
 	s := tagDataSourceSchema(t, ds.NewObjectTagsDataSource())
-	for _, name := range []string{"metalake", "object_type", "object_full_name", "tags"} {
+	for _, name := range []string{"metalake", "object_type", "object_full_name", "tags", "assignments"} {
 		if _, ok := s.Attributes[name]; !ok {
 			t.Errorf("missing attribute %q", name)
 		}
@@ -69,6 +70,7 @@ func TestObjectTagsDataSource_Read(t *testing.T) {
 		ObjectType:     types.StringValue("TABLE"),
 		ObjectFullName: types.StringValue("sales.orders"),
 		Tags:           types.ListNull(types.StringType),
+		Assignments:    types.ListNull(types.ObjectType{AttrTypes: ds.ObjectTagAssignmentAttrTypes}),
 	}
 
 	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
@@ -103,6 +105,7 @@ func TestObjectTagsDataSource_Read_NotFound(t *testing.T) {
 		ObjectType:     types.StringValue("TABLE"),
 		ObjectFullName: types.StringValue("sales.orders"),
 		Tags:           types.ListNull(types.StringType),
+		Assignments:    types.ListNull(types.ObjectType{AttrTypes: ds.ObjectTagAssignmentAttrTypes}),
 	}
 
 	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
@@ -130,6 +133,7 @@ func TestObjectTagsDataSource_Read_RejectsViewOn130Server(t *testing.T) {
 		ObjectType:     types.StringValue("VIEW"),
 		ObjectFullName: types.StringValue("sales.orders_view"),
 		Tags:           types.ListNull(types.StringType),
+		Assignments:    types.ListNull(types.ObjectType{AttrTypes: ds.ObjectTagAssignmentAttrTypes}),
 	}
 
 	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
@@ -143,6 +147,145 @@ func TestObjectTagsDataSource_Read_RejectsViewOn130Server(t *testing.T) {
 	if !diagnosticContains(resp.Diagnostics, "requires Gravitino 1.3.1") {
 		t.Errorf("diagnostics = %v, want the required version named", resp.Diagnostics)
 	}
+}
+
+func TestObjectTagsDataSource_Read_ReportsInheritedAndDirectValues(t *testing.T) {
+	const path = "/api/metalakes/test_metalake/objects/TABLE/sales.orders/tags"
+	const response = `{
+  "code": 0,
+  "tags": [
+    {"name": "my_tag1", "assignmentValues": ["finance"], "inherited": false},
+    {"name": "my_tag2", "inherited": false},
+    {"name": "my_tag3", "assignmentValues": ["prod"], "inherited": true}
+  ],
+  "hasInaccessibleTags": false
+}`
+
+	d := newObjectTagsDataSource(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == path {
+			io.WriteString(w, response)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagDataSourceSchema(t, d)
+	ctx := context.Background()
+	config := ds.ObjectTagsDataSourceModel{
+		Metalake:       types.StringValue("test_metalake"),
+		ObjectType:     types.StringValue("TABLE"),
+		ObjectFullName: types.StringValue("sales.orders"),
+		Tags:           types.ListNull(types.StringType),
+		Assignments:    types.ListNull(types.ObjectType{AttrTypes: ds.ObjectTagAssignmentAttrTypes}),
+	}
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: s, Raw: tagConfigValue(t, s, config)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+
+	var got ds.ObjectTagsDataSourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+
+	// tags stays the names-only view on every server version.
+	if names := listToStrings(t, got.Tags); len(names) != 3 || names[0] != "my_tag1" || names[2] != "my_tag3" {
+		t.Errorf("tags = %v, want every attached tag name", names)
+	}
+
+	if len(got.Assignments.Elements()) != 3 {
+		t.Fatalf("assignments = %v, want one entry per tag", got.Assignments)
+	}
+
+	entries := assignmentObjects(t, got.Assignments)
+	// my_tag1: a direct value.
+	if entries[0]["name"] != "my_tag1" || entries[0]["value"] != "finance" || entries[0]["inherited"] != "false" {
+		t.Errorf("entry 0 = %v, want my_tag1 to report finance directly", entries[0])
+	}
+	// my_tag2: attached without a value, so value is null.
+	if entries[1]["name"] != "my_tag2" || entries[1]["value"] != "<null>" {
+		t.Errorf("entry 1 = %v, want my_tag2 with a null value", entries[1])
+	}
+	// my_tag3: inherited, with the value the ancestor assigned.
+	if entries[2]["name"] != "my_tag3" || entries[2]["value"] != "prod" || entries[2]["inherited"] != "true" {
+		t.Errorf("entry 2 = %v, want the inherited value prod", entries[2])
+	}
+}
+
+// A tag assigned several values yields one entry per value, so no value is lost.
+func TestObjectTagsDataSource_Read_MultipleValuesPerTag(t *testing.T) {
+	const path = "/api/metalakes/test_metalake/objects/TABLE/sales.orders/tags"
+
+	d := newObjectTagsDataSource(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == path {
+			io.WriteString(w, `{"code":0,"tags":[{"name":"my_tag1","assignmentValues":["finance","engineering"],"inherited":false}]}`)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagDataSourceSchema(t, d)
+	ctx := context.Background()
+	config := ds.ObjectTagsDataSourceModel{
+		Metalake:       types.StringValue("test_metalake"),
+		ObjectType:     types.StringValue("TABLE"),
+		ObjectFullName: types.StringValue("sales.orders"),
+		Tags:           types.ListNull(types.StringType),
+		Assignments:    types.ListNull(types.ObjectType{AttrTypes: ds.ObjectTagAssignmentAttrTypes}),
+	}
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: s, Raw: tagConfigValue(t, s, config)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+
+	var got ds.ObjectTagsDataSourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	entries := assignmentObjects(t, got.Assignments)
+	if len(entries) != 2 || entries[0]["value"] != "finance" || entries[1]["value"] != "engineering" {
+		t.Errorf("assignments = %v, want one entry per value", entries)
+	}
+}
+
+// assignmentObjects renders the assignments list as name/value/inherited maps.
+func assignmentObjects(t *testing.T, list types.List) []map[string]string {
+	t.Helper()
+	if list.IsNull() || list.IsUnknown() {
+		return nil
+	}
+	entries := make([]map[string]string, 0, len(list.Elements()))
+	for _, element := range list.Elements() {
+		object, ok := element.(types.Object)
+		if !ok {
+			t.Fatalf("assignment = %T, want types.Object", element)
+		}
+		entry := map[string]string{}
+		for _, key := range []string{"name", "value", "inherited"} {
+			switch value := object.Attributes()[key].(type) {
+			case types.String:
+				if value.IsNull() {
+					entry[key] = "<null>"
+				} else {
+					entry[key] = value.ValueString()
+				}
+			case types.Bool:
+				if value.IsNull() {
+					entry[key] = "<null>"
+				} else {
+					entry[key] = strconv.FormatBool(value.ValueBool())
+				}
+			default:
+				t.Fatalf("assignment.%s = %T", key, object.Attributes()[key])
+			}
+		}
+		entries = append(entries, entry)
+	}
+	return entries
 }
 
 func listToStrings(t *testing.T, list types.List) []string {

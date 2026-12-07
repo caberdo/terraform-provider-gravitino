@@ -18,6 +18,7 @@ import (
 	res "github.com/gravitino/terraform-provider-gravitino/internal/resources/tag"
 	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -73,10 +74,11 @@ type associationRecorder struct {
 }
 
 type associationRequest struct {
-	Method   string
-	Path     string
-	RawQuery string
-	Body     map[string]interface{}
+	Method      string
+	Path        string
+	RawQuery    string
+	ContentType string
+	Body        map[string]interface{}
 }
 
 func (rec *associationRecorder) record(r *http.Request) {
@@ -87,10 +89,11 @@ func (rec *associationRecorder) record(r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	rec.requests = append(rec.requests, associationRequest{
-		Method:   r.Method,
-		Path:     r.URL.Path,
-		RawQuery: r.URL.RawQuery,
-		Body:     body,
+		Method:      r.Method,
+		Path:        r.URL.Path,
+		RawQuery:    r.URL.RawQuery,
+		ContentType: r.Header.Get("Content-Type"),
+		Body:        body,
 	})
 }
 
@@ -124,9 +127,20 @@ func (rec *associationRecorder) only(t *testing.T, method string) associationReq
 
 func newTagAssociation(t *testing.T, rec *associationRecorder, handler func(w http.ResponseWriter, r *http.Request)) *res.TagAssociationResource {
 	t.Helper()
+	return newTagAssociationAtVersion(t, rec, "", handler)
+}
+
+// newTagAssociationAtVersion builds an association whose client already
+// detected the server version, the way provider.Configure leaves it.
+func newTagAssociationAtVersion(t *testing.T, rec *associationRecorder, version string, handler func(w http.ResponseWriter, r *http.Request)) *res.TagAssociationResource {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.record(r)
 		w.Header().Set("Content-Type", tagJSONMedia)
+		if version != "" && r.URL.Path == "/api/version" {
+			fmt.Fprintf(w, `{"code":0,"version":{"version":%q}}`, version)
+			return
+		}
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -134,6 +148,11 @@ func newTagAssociation(t *testing.T, rec *associationRecorder, handler func(w ht
 	c, err := client.New(server.URL, nil)
 	if err != nil {
 		t.Fatalf("client: %v", err)
+	}
+	if version != "" {
+		if err := c.DetectServerVersion(context.Background()); err != nil {
+			t.Fatalf("detect server version: %v", err)
+		}
 	}
 	r := res.NewAssociation()
 	r.(*res.TagAssociationResource).SetClient(c)
@@ -163,6 +182,7 @@ func tagAssociationModel(t *testing.T, objectType, objectFullName string, tags .
 		ObjectType:     types.StringValue(objectType),
 		ObjectFullName: types.StringValue(objectFullName),
 		Tags:           set,
+		Assignments:    types.SetNull(types.ObjectType{AttrTypes: res.TagAssignmentAttrTypes}),
 	}
 }
 
@@ -182,7 +202,7 @@ func TestTagAssociationResource_Metadata(t *testing.T) {
 
 func TestTagAssociationResource_Schema(t *testing.T) {
 	s := tagAssociationSchema(t)
-	for _, name := range []string{"id", "metalake", "object_type", "object_full_name", "tags"} {
+	for _, name := range []string{"id", "metalake", "object_type", "object_full_name", "tags", "assignments"} {
 		if _, ok := s.Attributes[name]; !ok {
 			t.Errorf("missing attribute %q", name)
 		}
@@ -194,6 +214,20 @@ func TestTagAssociationResource_Schema(t *testing.T) {
 	}
 	if !tags.Required {
 		t.Error("tags must be required")
+	}
+
+	assignments, ok := s.Attributes["assignments"].(schema.SetNestedAttribute)
+	if !ok {
+		t.Fatal("assignments must be a set nested attribute")
+	}
+	if !assignments.Optional {
+		t.Error("assignments must be optional")
+	}
+	for _, name := range []string{"name", "value"} {
+		attr, ok := assignments.NestedObject.Attributes[name].(schema.StringAttribute)
+		if !ok || !attr.Required {
+			t.Errorf("assignments.%s must be a required string attribute", name)
+		}
 	}
 
 	for _, name := range []string{"metalake", "object_type", "object_full_name"} {
@@ -240,6 +274,9 @@ func TestTagAssociationResource_Create_SendsTagsToAdd(t *testing.T) {
 	}
 
 	sent := rec.only(t, http.MethodPost)
+	if sent.ContentType != "application/json" {
+		t.Errorf("Content-Type = %q, want the v1 application/json so a name-only association keeps its 1.x request", sent.ContentType)
+	}
 	want := map[string]interface{}{"tagsToAdd": []interface{}{"my_tag1", "my_tag2"}}
 	resourcetest.AssertJSONEqualUnordered(t, string(mustJSON(t, want)), mustJSON(t, sent.Body))
 
@@ -302,6 +339,9 @@ func TestTagAssociationResource_Update_SendsDiff(t *testing.T) {
 	sent := rec.only(t, http.MethodPost)
 	// The state/plan diff is exactly the spec's TagAssociate example.
 	resourcetest.AssertJSONEqualUnordered(t, specTagAssociate, mustJSON(t, sent.Body))
+	if sent.ContentType != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json for a name-only diff", sent.ContentType)
+	}
 }
 
 func TestTagAssociationResource_Update_NoDiffSendsNothing(t *testing.T) {
@@ -407,6 +447,9 @@ func TestTagAssociationResource_Delete_RemovesEveryTagInState(t *testing.T) {
 	sent := rec.only(t, http.MethodPost)
 	want := map[string]interface{}{"tagsToRemove": []interface{}{"my_tag1", "my_tag2"}}
 	resourcetest.AssertJSONEqualUnordered(t, string(mustJSON(t, want)), mustJSON(t, sent.Body))
+	if sent.ContentType != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json for a name-only remove", sent.ContentType)
+	}
 }
 
 func TestTagAssociationResource_Delete_NotFoundIsSuccess(t *testing.T) {
@@ -506,6 +549,159 @@ func TestTagAssociationResource_Create_RejectsViewOn130Server(t *testing.T) {
 	}
 }
 
+// A value-bearing association must switch to the v2 media type and the TagValue
+// payload; the name-only entries travel in the same request without a value.
+func TestTagAssociationResource_Create_WithValuesSendsV2Payload(t *testing.T) {
+	rec := &associationRecorder{}
+	r := newTagAssociationAtVersion(t, rec, "2.0.0", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && req.URL.Path == tagAssociationBasePath {
+			io.WriteString(w, specTagAssociationNames)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	plan := tagAssociationModel(t, "TABLE", "sales.orders", "my_tag2")
+	plan.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "finance"})
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tagAssociationValue(t, s, plan)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("create diagnostics: %v", resp.Diagnostics)
+	}
+
+	sent := rec.only(t, http.MethodPost)
+	if sent.ContentType != "application/vnd.gravitino.v2+json" {
+		t.Errorf("Content-Type = %q, want application/vnd.gravitino.v2+json", sent.ContentType)
+	}
+	added := sent.Body["tagsToAdd"]
+	assertTagValueList(t, added, []map[string]interface{}{
+		{"name": "my_tag1", "value": "finance"},
+		{"name": "my_tag2"},
+	})
+
+	var got res.TagAssociationResourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	if values := tfutil.SetToStrings(got.Tags); !sameSet(values, []string{"my_tag2"}) {
+		t.Errorf("tags = %v", values)
+	}
+	if entries := tagAssignmentEntries(t, got.Assignments); len(entries) != 1 || entries[0]["name"] != "my_tag1" || entries[0]["value"] != "finance" {
+		t.Errorf("assignments = %v", entries)
+	}
+}
+
+// The v2 media type only exists from 2.0.0: a value-bearing association on an
+// older server must fail with the provider's version diagnostic.
+func TestTagAssociationResource_Create_RejectsValuesBefore2000(t *testing.T) {
+	rec := &associationRecorder{}
+	r := newTagAssociationAtVersion(t, rec, "1.3.1", func(w http.ResponseWriter, req *http.Request) {
+		http.NotFound(w, req)
+	})
+
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	plan := tagAssociationModel(t, "TABLE", "sales.orders")
+	plan.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "finance"})
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tagAssociationValue(t, s, plan)}}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic for assignments on a 1.3.1 server")
+	}
+	if n := rec.count(http.MethodPost); n != 0 {
+		t.Errorf("the association endpoint must not be called, got %d POSTs", n)
+	}
+	if !diagnosticContains(resp.Diagnostics, "requires Gravitino >= 2.0.0") {
+		t.Errorf("diagnostics = %v, want the required version named", resp.Diagnostics)
+	}
+}
+
+// A direct assignment is reported by Read together with its value; an inherited
+// association is never part of this resource's state, whatever value it carries.
+func TestTagAssociationResource_Read_ReportsAssignmentValues(t *testing.T) {
+	const response = `{
+  "code": 0,
+  "tags": [
+    {"name": "my_tag1", "assignmentValues": ["finance"], "inherited": false},
+    {"name": "my_tag2", "assignmentValues": [], "inherited": false},
+    {"name": "my_tag3", "assignmentValues": ["prod"], "inherited": true}
+  ]
+}`
+
+	rec := &associationRecorder{}
+	r := newTagAssociation(t, rec, func(w http.ResponseWriter, req *http.Request) {
+		io.WriteString(w, response)
+	})
+
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	state := tagAssociationModel(t, "TABLE", "sales.orders")
+
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: tagAssociationValue(t, s, state)}}
+	r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: tagAssociationValue(t, s, state)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+
+	var got res.TagAssociationResourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	if values := tfutil.SetToStrings(got.Tags); !sameSet(values, []string{"my_tag2"}) {
+		t.Errorf("tags = %v, want only the direct tag without a value", values)
+	}
+	entries := tagAssignmentEntries(t, got.Assignments)
+	if len(entries) != 1 || entries[0]["name"] != "my_tag1" || entries[0]["value"] != "finance" {
+		t.Errorf("assignments = %v, want my_tag1=finance only", entries)
+	}
+}
+
+// Changing the value of an already associated tag removes the old assignment
+// first and adds the new one, both through the v2 media type.
+func TestTagAssociationResource_Update_ValueChangeRemovesThenAdds(t *testing.T) {
+	rec := &associationRecorder{}
+	r := newTagAssociationAtVersion(t, rec, "2.0.0", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost {
+			io.WriteString(w, specTagAssociationNames)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	state := tagAssociationModel(t, "TABLE", "sales.orders")
+	state.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "finance"})
+	plan := tagAssociationModel(t, "TABLE", "sales.orders")
+	plan.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "engineering"})
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: tagAssociationValue(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: tagAssociationValue(t, s, state)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("update diagnostics: %v", resp.Diagnostics)
+	}
+
+	posts := rec.onlyMethod(t, http.MethodPost, 2)
+	assertTagValueList(t, posts[0].Body["tagsToRemove"], []map[string]interface{}{
+		{"name": "my_tag1", "value": "finance"},
+	})
+	assertTagValueList(t, posts[1].Body["tagsToAdd"], []map[string]interface{}{
+		{"name": "my_tag1", "value": "engineering"},
+	})
+	for i, post := range posts {
+		if post.ContentType != "application/vnd.gravitino.v2+json" {
+			t.Errorf("request %d: Content-Type = %q, want the v2 media type", i, post.ContentType)
+		}
+	}
+}
+
 // SEMANTIC_MODEL and ONTOLOGY join the shared metadataObjectType enum in
 // Gravitino 2.0.0. The association resource must reject them before calling the
 // endpoint on an older server and accept them on 2.0.0.
@@ -556,6 +752,197 @@ func TestTagAssociationResource_Create_GatesGravitino200ObjectTypes(t *testing.T
 			})
 		}
 	}
+}
+
+// Adding one value-bearing entry next to untouched name-only tags travels in one
+// v2 request.
+func TestTagAssociationResource_Update_AddsValueBearingTag(t *testing.T) {
+	rec := &associationRecorder{}
+	r := newTagAssociationAtVersion(t, rec, "2.0.0", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost {
+			io.WriteString(w, specTagAssociationNames)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	state := tagAssociationModel(t, "TABLE", "sales.orders", "my_tag2")
+	plan := tagAssociationModel(t, "TABLE", "sales.orders", "my_tag2")
+	plan.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "finance"})
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: tagAssociationValue(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: tagAssociationValue(t, s, state)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("update diagnostics: %v", resp.Diagnostics)
+	}
+
+	sent := rec.only(t, http.MethodPost)
+	assertTagValueList(t, sent.Body["tagsToAdd"], []map[string]interface{}{
+		{"name": "my_tag1", "value": "finance"},
+	})
+	if _, ok := sent.Body["tagsToRemove"]; ok {
+		t.Errorf("body = %v, want no removals", sent.Body)
+	}
+}
+
+// Destroy removes the exact name/value pairs, so a value-bearing assignment is
+// detached rather than left behind.
+func TestTagAssociationResource_Delete_RemovesValuesWithV2(t *testing.T) {
+	rec := &associationRecorder{}
+	r := newTagAssociationAtVersion(t, rec, "2.0.0", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost {
+			io.WriteString(w, specTagAssociationNames)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	state := tagAssociationModel(t, "TABLE", "sales.orders", "my_tag2")
+	state.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "finance"})
+
+	resp := &resource.DeleteResponse{State: tfsdk.State{Schema: s}}
+	r.Delete(ctx, resource.DeleteRequest{State: tfsdk.State{Schema: s, Raw: tagAssociationValue(t, s, state)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("delete diagnostics: %v", resp.Diagnostics)
+	}
+
+	sent := rec.only(t, http.MethodPost)
+	if sent.ContentType != "application/vnd.gravitino.v2+json" {
+		t.Errorf("Content-Type = %q, want the v2 media type", sent.ContentType)
+	}
+	assertTagValueList(t, sent.Body["tagsToRemove"], []map[string]interface{}{
+		{"name": "my_tag2"},
+		{"name": "my_tag1", "value": "finance"},
+	})
+}
+
+// A tag name may not appear in both tags and assignments: the payload would be
+// ambiguous.
+func TestTagAssociationResource_ValidateConfig_RejectsNameInBoth(t *testing.T) {
+	r := res.NewAssociation().(resource.ResourceWithValidateConfig)
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	config := tagAssociationModel(t, "TABLE", "sales.orders", "my_tag1")
+	config.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "finance"})
+
+	resp := &resource.ValidateConfigResponse{}
+	r.ValidateConfig(ctx, resource.ValidateConfigRequest{
+		Config: tfsdk.Config{Schema: s, Raw: tagAssociationValue(t, s, config)},
+	}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a diagnostic for a name in both tags and assignments")
+	}
+	if !diagnosticContains(resp.Diagnostics, "appears in both tags and assignments") {
+		t.Errorf("diagnostics = %v, want the overlapping name named", resp.Diagnostics)
+	}
+}
+
+func TestTagAssociationResource_ValidateConfig_AcceptsDisjointSets(t *testing.T) {
+	r := res.NewAssociation().(resource.ResourceWithValidateConfig)
+	s := tagAssociationSchema(t)
+	ctx := context.Background()
+	config := tagAssociationModel(t, "TABLE", "sales.orders", "my_tag2")
+	config.Assignments = tagAssignmentSet(t, [2]string{"my_tag1", "finance"})
+
+	resp := &resource.ValidateConfigResponse{}
+	r.ValidateConfig(ctx, resource.ValidateConfigRequest{
+		Config: tfsdk.Config{Schema: s, Raw: tagAssociationValue(t, s, config)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("expected a valid config, got %v", resp.Diagnostics)
+	}
+}
+
+func tagAssignmentSet(t *testing.T, entries ...[2]string) types.Set {
+	t.Helper()
+	items := make([]attr.Value, 0, len(entries))
+	for _, entry := range entries {
+		object, diags := types.ObjectValue(res.TagAssignmentAttrTypes, map[string]attr.Value{
+			"name":  types.StringValue(entry[0]),
+			"value": types.StringValue(entry[1]),
+		})
+		if diags.HasError() {
+			t.Fatalf("assignment object: %v", diags)
+		}
+		items = append(items, object)
+	}
+	return types.SetValueMust(types.ObjectType{AttrTypes: res.TagAssignmentAttrTypes}, items)
+}
+
+// tagAssignmentEntries renders the assignments set as name/value maps, so a test
+// can assert it regardless of the set's iteration order.
+func tagAssignmentEntries(t *testing.T, set types.Set) []map[string]string {
+	t.Helper()
+	if set.IsNull() || set.IsUnknown() {
+		return nil
+	}
+	entries := make([]map[string]string, 0, len(set.Elements()))
+	for _, element := range set.Elements() {
+		object, ok := element.(types.Object)
+		if !ok {
+			t.Fatalf("assignment = %T, want types.Object", element)
+		}
+		name, _ := object.Attributes()["name"].(types.String)
+		value, _ := object.Attributes()["value"].(types.String)
+		entries = append(entries, map[string]string{"name": name.ValueString(), "value": value.ValueString()})
+	}
+	return entries
+}
+
+// assertTagValueList compares a tagsToAdd/tagsToRemove array as a set of
+// objects: the API gives the entries no meaningful order.
+func assertTagValueList(t *testing.T, got interface{}, want []map[string]interface{}) {
+	t.Helper()
+	raw, ok := got.([]interface{})
+	if !ok {
+		t.Fatalf("value = %#v, want an array", got)
+	}
+	canonical := func(values []interface{}) []string {
+		encoded := make([]string, 0, len(values))
+		for _, value := range values {
+			b, err := json.Marshal(value)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			encoded = append(encoded, string(b))
+		}
+		sort.Strings(encoded)
+		return encoded
+	}
+
+	wantValues := make([]interface{}, 0, len(want))
+	for _, entry := range want {
+		wantValues = append(wantValues, entry)
+	}
+
+	gotEncoded := canonical(raw)
+	wantEncoded := canonical(wantValues)
+	if strings.Join(gotEncoded, ",") != strings.Join(wantEncoded, ",") {
+		t.Errorf("entries = %v, want %v", gotEncoded, wantEncoded)
+	}
+}
+
+func (rec *associationRecorder) onlyMethod(t *testing.T, method string, count int) []associationRequest {
+	t.Helper()
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var found []associationRequest
+	for _, req := range rec.requests {
+		if req.Method == method {
+			found = append(found, req)
+		}
+	}
+	if len(found) != count {
+		t.Fatalf("expected exactly %d %s requests, got %d (%v)", count, method, len(found), rec.requests)
+	}
+	return found
 }
 
 func mustJSON(t *testing.T, value interface{}) []byte {

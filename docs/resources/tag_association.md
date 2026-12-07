@@ -30,6 +30,23 @@ resource "gravitino_tag_association" "orders_email_column" {
   object_full_name = "sales.orders.email"
   tags             = [gravitino_tag.pii.name]
 }
+
+# Gravitino >= 2.0.0: attach a tag with an assignment value. A name belongs in
+# tags (no value) or in assignments (with a value), never in both. The value
+# must be one of the tag's allowed_values. Whenever at least one value is set,
+# the provider sends the v2 associateTags request.
+resource "gravitino_tag_association" "orders_environment" {
+  metalake         = gravitino_metalake.example.name
+  object_type      = "TABLE"
+  object_full_name = "sales.orders"
+  tags             = []
+  assignments = [
+    {
+      name  = gravitino_tag.environment.name
+      value = "prod"
+    },
+  ]
+}
 ```
 
 ## Import
@@ -49,8 +66,20 @@ terraform import gravitino_tag_association.example my_metalake.TABLE.sales.order
 - `metalake` (String) The metalake name. Changing this forces the association to be recreated.
 - `object_full_name` (String) The full name of the metadata object relative to the metalake, for example 'my_catalog' for a CATALOG, 'my_catalog.my_schema' for a SCHEMA, 'my_catalog.my_schema.my_table' for a TABLE and 'my_catalog.my_schema.my_table.my_column' for a COLUMN. Do not prefix it with the metalake name. Changing this forces the association to be recreated.
 - `object_type` (String) The metadata object type. One of: CATALOG, SCHEMA, TABLE, VIEW, SEMANTIC_MODEL, ONTOLOGY, COLUMN, FILESET, TOPIC, MODEL, FUNCTION. VIEW requires Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic.
-- `tags` (Set of String) The names of the tags to attach directly to the object. Adding and removing entries is applied in place through associateTags. Set it to [] to detach every tag this resource manages while keeping the resource. Tags inherited from a parent object are not part of this set.
+- `tags` (Set of String) The names of the tags to attach directly to the object without a value. Adding and removing entries is applied in place through associateTags. Set it to [] to detach every tag this resource manages while keeping the resource. Tags inherited from a parent object are not part of this set. A tag that needs an assignment value belongs in assignments, not here.
+
+### Optional
+
+- `assignments` (Attributes Set) The value-bearing tag assignments to attach directly to the object, each a name/value pair. A name may appear in assignments or in tags, not in both. Whenever at least one value is set, the resource sends the Gravitino v2 associateTags request (Content-Type application/vnd.gravitino.v2+json); a name-only association keeps the exact v1 request. Requires Gravitino >= 2.0.0 and is rejected on an older server with an explicit diagnostic. (see [below for nested schema](#nestedatt--assignments))
 
 ### Read-Only
 
 - `id` (String) Composite identifier in the format 'metalake.object_type.object_full_name'.
+
+<a id="nestedatt--assignments"></a>
+### Nested Schema for `assignments`
+
+Required:
+
+- `name` (String) The tag name. It may not also appear in tags.
+- `value` (String) The assignment value for this tag. It must be one of the tag's allowed_values, and at most 256 characters.

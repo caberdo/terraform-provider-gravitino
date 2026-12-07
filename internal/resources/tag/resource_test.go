@@ -3,10 +3,12 @@ package tag_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +17,9 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models/modeltest"
+	"github.com/gravitino/terraform-provider-gravitino/internal/resources/resourcetest"
 	res "github.com/gravitino/terraform-provider-gravitino/internal/resources/tag"
+	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -117,9 +121,22 @@ func (rec *tagRecorder) count(method string) int {
 
 func newTagResource(t *testing.T, rec *tagRecorder, handler func(w http.ResponseWriter, r *http.Request)) *res.TagResource {
 	t.Helper()
+	return newTagResourceAtVersion(t, rec, "", handler)
+}
+
+// newTagResourceAtVersion builds a resource whose client already detected the
+// server version, the way provider.Configure leaves it. An empty version skips
+// the probe and leaves the version unknown, which the permissive gates treat as
+// current.
+func newTagResourceAtVersion(t *testing.T, rec *tagRecorder, version string, handler func(w http.ResponseWriter, r *http.Request)) *res.TagResource {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec.record(r)
 		w.Header().Set("Content-Type", tagJSONMedia)
+		if version != "" && r.URL.Path == "/api/version" {
+			fmt.Fprintf(w, `{"code":0,"version":{"version":%q}}`, version)
+			return
+		}
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -127,6 +144,11 @@ func newTagResource(t *testing.T, rec *tagRecorder, handler func(w http.Response
 	c, err := client.New(server.URL, nil)
 	if err != nil {
 		t.Fatalf("client: %v", err)
+	}
+	if version != "" {
+		if err := c.DetectServerVersion(context.Background()); err != nil {
+			t.Fatalf("detect server version: %v", err)
+		}
 	}
 	r := res.New()
 	r.(*res.TagResource).SetClient(c)
@@ -147,13 +169,15 @@ func tagSchema(t *testing.T) schema.Schema {
 func tagModel(t *testing.T, name, comment types.String, properties types.Map, audit types.Object, inherited types.Bool) res.TagResourceModel {
 	t.Helper()
 	return res.TagResourceModel{
-		ID:         types.StringValue("test_metalake." + name.ValueString()),
-		Metalake:   types.StringValue("test_metalake"),
-		Name:       name,
-		Comment:    comment,
-		Properties: properties,
-		Audit:      audit,
-		Inherited:  inherited,
+		ID:               types.StringValue("test_metalake." + name.ValueString()),
+		Metalake:         types.StringValue("test_metalake"),
+		Name:             name,
+		Comment:          comment,
+		Properties:       properties,
+		Audit:            audit,
+		Inherited:        inherited,
+		AllowedValues:    types.SetNull(types.StringType),
+		AssignmentValues: types.SetNull(types.StringType),
 	}
 }
 
@@ -193,6 +217,15 @@ func TestTagResourceModelsMatchSchema(t *testing.T) {
 		t.Fatalf("unexpected association schema diagnostics: %v", association.Diagnostics)
 	}
 	modeltest.AssertSchemaMatches(t, res.TagAssociationResourceModel{}, association.Schema.Attributes, association.Schema.Blocks)
+
+	assignments, ok := association.Schema.Attributes["assignments"].(schema.SetNestedAttribute)
+	if !ok {
+		t.Fatalf("assignments attribute = %T, want schema.SetNestedAttribute", association.Schema.Attributes["assignments"])
+	}
+	modeltest.AssertAttributesMatch(t, res.TagAssignmentModel{}, modeltest.Keys(assignments.NestedObject.Attributes))
+	if got, want := modeltest.Keys(assignments.NestedObject.Attributes), modeltest.Keys(res.TagAssignmentAttrTypes); !slices.Equal(got, want) {
+		t.Errorf("assignments attributes = %v, TagAssignmentAttrTypes = %v", got, want)
+	}
 }
 
 func TestTagResource_Schema(t *testing.T) {
@@ -568,13 +601,15 @@ func TestTagResource_ImportState(t *testing.T) {
 	s := tagSchema(t)
 
 	nullModel := res.TagResourceModel{
-		ID:         types.StringNull(),
-		Metalake:   types.StringNull(),
-		Name:       types.StringNull(),
-		Comment:    types.StringNull(),
-		Properties: types.MapNull(types.StringType),
-		Audit:      types.ObjectNull(res.AuditAttrTypes),
-		Inherited:  types.BoolNull(),
+		ID:               types.StringNull(),
+		Metalake:         types.StringNull(),
+		Name:             types.StringNull(),
+		Comment:          types.StringNull(),
+		Properties:       types.MapNull(types.StringType),
+		Audit:            types.ObjectNull(res.AuditAttrTypes),
+		Inherited:        types.BoolNull(),
+		AllowedValues:    types.SetNull(types.StringType),
+		AssignmentValues: types.SetNull(types.StringType),
 	}
 
 	resp := &resource.ImportStateResponse{State: tfsdk.State{Schema: s, Raw: tagValue(t, s, nullModel)}}
@@ -603,13 +638,15 @@ func TestTagResource_ImportState_Invalid(t *testing.T) {
 			s := tagSchema(t)
 
 			nullModel := res.TagResourceModel{
-				ID:         types.StringNull(),
-				Metalake:   types.StringNull(),
-				Name:       types.StringNull(),
-				Comment:    types.StringNull(),
-				Properties: types.MapNull(types.StringType),
-				Audit:      types.ObjectNull(res.AuditAttrTypes),
-				Inherited:  types.BoolNull(),
+				ID:               types.StringNull(),
+				Metalake:         types.StringNull(),
+				Name:             types.StringNull(),
+				Comment:          types.StringNull(),
+				Properties:       types.MapNull(types.StringType),
+				Audit:            types.ObjectNull(res.AuditAttrTypes),
+				Inherited:        types.BoolNull(),
+				AllowedValues:    types.SetNull(types.StringType),
+				AssignmentValues: types.SetNull(types.StringType),
 			}
 
 			resp := &resource.ImportStateResponse{State: tfsdk.State{Schema: s, Raw: tagValue(t, s, nullModel)}}
@@ -663,6 +700,245 @@ func TestTagResource_PlanModifiers(t *testing.T) {
 	if tagStringRequiresReplace(t, name, "my_tag1", "my_tag_new") {
 		t.Error("name: a rename must be applied in place, not by replacing the tag")
 	}
+}
+
+// specTagResponseWithValues combines the spec's TagResponse example with the
+// allowedValues of its TagCreate example; tags.yaml has no example that carries
+// the two 2.0.0 arrays, but both field names and their null/array semantics come
+// from the Tag schema.
+const specTagResponseWithValues = `{
+  "code": 0,
+  "tag": {
+    "name": "my_tag1",
+    "comment": "This is my tag1",
+    "properties": {"key1": "value1", "key2": "value2"},
+    "audit": {"creator": "gravitino", "createTime": "2023-12-08T03:41:25.595Z"},
+    "inherited": false,
+    "allowedValues": ["finance", "engineering"],
+    "assignmentValues": ["finance"]
+  }
+}`
+
+// Gravitino 2.0.0 accepts allowedValues on create and reports it on read; the
+// resource must round-trip it.
+func TestTagResource_Create_AllowedValuesRoundTrip(t *testing.T) {
+	rec := &tagRecorder{}
+	r := newTagResourceAtVersion(t, rec, "2.0.0", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && req.URL.Path == tagBasePath {
+			io.WriteString(w, specTagResponseWithValues)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagSchema(t)
+	ctx := context.Background()
+	plan := tagModel(t, types.StringValue("my_tag1"), types.StringValue("This is my tag1"),
+		stringMap(t, map[string]string{"key1": "value1", "key2": "value2"}),
+		types.ObjectUnknown(res.AuditAttrTypes), types.BoolUnknown())
+	plan.AllowedValues = tagStringSet(t, "finance", "engineering")
+	plan.AssignmentValues = types.SetUnknown(types.StringType)
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tagValue(t, s, plan)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("create diagnostics: %v", resp.Diagnostics)
+	}
+
+	sent := rec.only(t, http.MethodPost)
+	want := map[string]interface{}{
+		"name":          "my_tag1",
+		"comment":       "This is my tag1",
+		"properties":    map[string]interface{}{"key1": "value1", "key2": "value2"},
+		"allowedValues": []interface{}{"finance", "engineering"},
+	}
+	resourcetest.AssertJSONEqualUnordered(t, string(mustJSON(t, want)), mustJSON(t, sent.Body))
+
+	var got res.TagResourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	if values := tfutil.SetToStrings(got.AllowedValues); !sameSet(values, []string{"finance", "engineering"}) {
+		t.Errorf("allowed_values = %v, want the server's two values", values)
+	}
+	if values := tfutil.SetToStrings(got.AssignmentValues); !sameSet(values, []string{"finance"}) {
+		t.Errorf("assignment_values = %v, want the server's value", values)
+	}
+}
+
+// An empty allowed_values set means "the tag can only be assigned without a
+// value", which the API spells as an empty array, not as an omitted field.
+func TestTagResource_Create_EmptyAllowedValuesSendsEmptyArray(t *testing.T) {
+	rec := &tagRecorder{}
+	r := newTagResourceAtVersion(t, rec, "2.0.0", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost && req.URL.Path == tagBasePath {
+			io.WriteString(w, `{"code":0,"tag":{"name":"my_tag1","allowedValues":[]}}`)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := tagSchema(t)
+	ctx := context.Background()
+	plan := tagModel(t, types.StringValue("my_tag1"), types.StringNull(),
+		types.MapNull(types.StringType), types.ObjectUnknown(res.AuditAttrTypes), types.BoolUnknown())
+	plan.AllowedValues = tagStringSet(t)
+	plan.AssignmentValues = types.SetUnknown(types.StringType)
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tagValue(t, s, plan)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("create diagnostics: %v", resp.Diagnostics)
+	}
+
+	sent := rec.only(t, http.MethodPost)
+	values, ok := sent.Body["allowedValues"].([]interface{})
+	if !ok || len(values) != 0 {
+		t.Errorf("allowedValues = %#v, want an empty array", sent.Body["allowedValues"])
+	}
+
+	var got res.TagResourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	if got.AllowedValues.IsNull() || len(got.AllowedValues.Elements()) != 0 {
+		t.Errorf("allowed_values = %v, want a known empty set", got.AllowedValues)
+	}
+}
+
+// allowed_values is a 2.0.0 API addition: an older server must answer with the
+// provider's version diagnostic, not with an opaque 400.
+func TestTagResource_Create_RejectsAllowedValuesBefore2000(t *testing.T) {
+	rec := &tagRecorder{}
+	r := newTagResourceAtVersion(t, rec, "1.3.1", func(w http.ResponseWriter, req *http.Request) {
+		http.NotFound(w, req)
+	})
+
+	s := tagSchema(t)
+	ctx := context.Background()
+	plan := tagModel(t, types.StringValue("my_tag1"), types.StringNull(),
+		types.MapNull(types.StringType), types.ObjectUnknown(res.AuditAttrTypes), types.BoolUnknown())
+	plan.AllowedValues = tagStringSet(t, "finance")
+	plan.AssignmentValues = types.SetUnknown(types.StringType)
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tagValue(t, s, plan)}}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic for allowed_values on a 1.3.1 server")
+	}
+	if n := rec.count(http.MethodPost); n != 0 {
+		t.Errorf("the create endpoint must not be called, got %d POSTs", n)
+	}
+	if !diagnosticContains(resp.Diagnostics, "requires Gravitino >= 2.0.0") {
+		t.Errorf("diagnostics = %v, want the required version named", resp.Diagnostics)
+	}
+}
+
+func TestTagResource_Read_ReportsTagValues(t *testing.T) {
+	rec := &tagRecorder{}
+	r := newTagResource(t, rec, func(w http.ResponseWriter, req *http.Request) {
+		io.WriteString(w, specTagResponseWithValues)
+	})
+
+	s := tagSchema(t)
+	ctx := context.Background()
+	state := tagModel(t, types.StringValue("my_tag1"), types.StringValue("This is my tag1"),
+		types.MapNull(types.StringType), types.ObjectNull(res.AuditAttrTypes), types.BoolNull())
+
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: tagValue(t, s, state)}}
+	r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: tagValue(t, s, state)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+
+	var got res.TagResourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	if values := tfutil.SetToStrings(got.AllowedValues); !sameSet(values, []string{"finance", "engineering"}) {
+		t.Errorf("allowed_values = %v", values)
+	}
+	if values := tfutil.SetToStrings(got.AssignmentValues); !sameSet(values, []string{"finance"}) {
+		t.Errorf("assignment_values = %v", values)
+	}
+}
+
+// allowed_values is create-only: the 2.0.0 tag update API has no such change, so
+// a modification must fail with an explicit diagnostic instead of being dropped.
+func TestTagResource_Update_RejectsAllowedValuesChange(t *testing.T) {
+	rec := &tagRecorder{}
+	r := newTagResource(t, rec, func(w http.ResponseWriter, req *http.Request) {
+		http.NotFound(w, req)
+	})
+
+	s := tagSchema(t)
+	ctx := context.Background()
+	state := tagModel(t, types.StringValue("my_tag1"), types.StringNull(),
+		types.MapNull(types.StringType), types.ObjectNull(res.AuditAttrTypes), types.BoolNull())
+	state.AllowedValues = tagStringSet(t, "finance")
+	state.AssignmentValues = types.SetNull(types.StringType)
+	plan := tagModel(t, types.StringValue("my_tag1"), types.StringNull(),
+		types.MapNull(types.StringType), types.ObjectUnknown(res.AuditAttrTypes), types.BoolUnknown())
+	plan.AllowedValues = tagStringSet(t, "engineering")
+	plan.AssignmentValues = types.SetUnknown(types.StringType)
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: tagValue(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: tagValue(t, s, state)},
+	}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected allowed_values to be rejected on update")
+	}
+	if !diagnosticContains(resp.Diagnostics, "create-only") {
+		t.Errorf("diagnostics = %v, want the create-only explanation", resp.Diagnostics)
+	}
+	if n := rec.count(http.MethodPut); n != 0 {
+		t.Errorf("no update may be sent, got %d PUTs", n)
+	}
+}
+
+// An unchanged allowed_values set must not block an unrelated update.
+func TestTagResource_Update_UnchangedAllowedValuesIsAccepted(t *testing.T) {
+	rec := &tagRecorder{}
+	r := newTagResource(t, rec, func(w http.ResponseWriter, req *http.Request) {
+		io.WriteString(w, specTagResponseWithValues)
+	})
+
+	s := tagSchema(t)
+	ctx := context.Background()
+	state := tagModel(t, types.StringValue("my_tag1"), types.StringValue("This is my tag1"),
+		types.MapNull(types.StringType), types.ObjectNull(res.AuditAttrTypes), types.BoolNull())
+	state.AllowedValues = tagStringSet(t, "finance", "engineering")
+	state.AssignmentValues = types.SetNull(types.StringType)
+	plan := tagModel(t, types.StringValue("my_tag1"), types.StringValue("new comment"),
+		types.MapNull(types.StringType), types.ObjectUnknown(res.AuditAttrTypes), types.BoolUnknown())
+	plan.AllowedValues = tagStringSet(t, "finance", "engineering")
+	plan.AssignmentValues = types.SetUnknown(types.StringType)
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: tagValue(t, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: tagValue(t, s, state)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("update diagnostics: %v", resp.Diagnostics)
+	}
+	if n := rec.count(http.MethodPut); n != 1 {
+		t.Errorf("expected one comment update, got %d PUTs", n)
+	}
+	assertTagUpdates(t, rec.only(t, http.MethodPut).Body, []map[string]interface{}{
+		{"@type": "updateComment", "newComment": "new comment"},
+	})
+}
+
+func tagStringSet(t *testing.T, values ...string) types.Set {
+	t.Helper()
+	set, diags := tfutil.StringsToSet(values)
+	if diags.HasError() {
+		t.Fatalf("set: %v", diags)
+	}
+	return set
 }
 
 func tagStringRequiresReplace(t *testing.T, attr schema.StringAttribute, state, plan string) bool {

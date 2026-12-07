@@ -11,6 +11,7 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
 	ds "github.com/gravitino/terraform-provider-gravitino/internal/datasources/tag"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models/modeltest"
+	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -163,7 +164,7 @@ func TestTagDataSource_Schema(t *testing.T) {
 	}
 
 	s := tagDataSourceSchema(t, d)
-	for _, name := range []string{"metalake", "name", "comment", "properties", "audit", "inherited"} {
+	for _, name := range []string{"metalake", "name", "comment", "properties", "audit", "inherited", "allowed_values", "assignment_values"} {
 		if _, ok := s.Attributes[name]; !ok {
 			t.Errorf("missing attribute %q", name)
 		}
@@ -190,12 +191,14 @@ func TestTagDataSource_Read(t *testing.T) {
 	auditAttrTypes := s.Attributes["audit"].(schema.ObjectAttribute).AttributeTypes
 
 	raw := tagConfigValue(t, s, ds.TagDataSourceModel{
-		Metalake:   types.StringValue("test_metalake"),
-		Name:       types.StringValue("my_tag1"),
-		Comment:    types.StringNull(),
-		Properties: types.MapNull(types.StringType),
-		Audit:      types.ObjectNull(auditAttrTypes),
-		Inherited:  types.BoolNull(),
+		Metalake:         types.StringValue("test_metalake"),
+		Name:             types.StringValue("my_tag1"),
+		Comment:          types.StringNull(),
+		Properties:       types.MapNull(types.StringType),
+		Audit:            types.ObjectNull(auditAttrTypes),
+		Inherited:        types.BoolNull(),
+		AllowedValues:    types.SetNull(types.StringType),
+		AssignmentValues: types.SetNull(types.StringType),
 	})
 
 	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
@@ -220,6 +223,67 @@ func TestTagDataSource_Read(t *testing.T) {
 	if got.Audit.IsNull() || got.Audit.IsUnknown() {
 		t.Errorf("audit = %v, want the server value", got.Audit)
 	}
+	// The 1.3.x response has neither tag-values field: they must be known null,
+	// so an existing configuration keeps working unchanged.
+	if !got.AllowedValues.IsNull() || !got.AssignmentValues.IsNull() {
+		t.Errorf("allowed_values = %v, assignment_values = %v, want both null on a server without tag values",
+			got.AllowedValues, got.AssignmentValues)
+	}
+}
+
+// specTagResponseWithValues combines the spec's TagResponse example with the
+// allowedValues of its TagCreate example and the assignmentValues of the Tag
+// schema (Gravitino 2.0.0).
+const dsSpecTagResponseWithValues = `{
+  "code": 0,
+  "tag": {
+    "name": "my_tag1",
+    "comment": "This is my tag1",
+    "properties": {"key1": "value1", "key2": "value2"},
+    "audit": {"creator": "gravitino", "createTime": "2023-12-08T03:41:25.595Z"},
+    "inherited": false,
+    "allowedValues": ["finance", "engineering"],
+    "assignmentValues": ["finance"]
+  }
+}`
+
+func TestTagDataSource_Read_ReportsTagValues(t *testing.T) {
+	d := newGetTagDataSource(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		io.WriteString(w, dsSpecTagResponseWithValues)
+	})
+
+	ctx := context.Background()
+	s := tagDataSourceSchema(t, d)
+	auditAttrTypes := s.Attributes["audit"].(schema.ObjectAttribute).AttributeTypes
+
+	raw := tagConfigValue(t, s, ds.TagDataSourceModel{
+		Metalake:         types.StringValue("test_metalake"),
+		Name:             types.StringValue("my_tag1"),
+		Comment:          types.StringNull(),
+		Properties:       types.MapNull(types.StringType),
+		Audit:            types.ObjectNull(auditAttrTypes),
+		Inherited:        types.BoolNull(),
+		AllowedValues:    types.SetNull(types.StringType),
+		AssignmentValues: types.SetNull(types.StringType),
+	})
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: s, Raw: raw}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+
+	var got ds.TagDataSourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	if values := tfutil.SetToStrings(got.AllowedValues); len(values) != 2 {
+		t.Errorf("allowed_values = %v, want the two server values", values)
+	}
+	if values := tfutil.SetToStrings(got.AssignmentValues); len(values) != 1 || values[0] != "finance" {
+		t.Errorf("assignment_values = %v, want finance", values)
+	}
 }
 
 func TestTagDataSource_Read_NotFound(t *testing.T) {
@@ -234,12 +298,14 @@ func TestTagDataSource_Read_NotFound(t *testing.T) {
 	auditAttrTypes := s.Attributes["audit"].(schema.ObjectAttribute).AttributeTypes
 
 	raw := tagConfigValue(t, s, ds.TagDataSourceModel{
-		Metalake:   types.StringValue("test_metalake"),
-		Name:       types.StringValue("my_tag1"),
-		Comment:    types.StringNull(),
-		Properties: types.MapNull(types.StringType),
-		Audit:      types.ObjectNull(auditAttrTypes),
-		Inherited:  types.BoolNull(),
+		Metalake:         types.StringValue("test_metalake"),
+		Name:             types.StringValue("my_tag1"),
+		Comment:          types.StringNull(),
+		Properties:       types.MapNull(types.StringType),
+		Audit:            types.ObjectNull(auditAttrTypes),
+		Inherited:        types.BoolNull(),
+		AllowedValues:    types.SetNull(types.StringType),
+		AssignmentValues: types.SetNull(types.StringType),
 	})
 
 	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
@@ -262,7 +328,7 @@ func TestTagsDataSource_Schema(t *testing.T) {
 	if !ok {
 		t.Fatal("tags is not a list nested attribute")
 	}
-	for _, name := range []string{"name", "comment", "properties", "audit", "inherited"} {
+	for _, name := range []string{"name", "comment", "properties", "audit", "inherited", "allowed_values", "assignment_values"} {
 		if _, ok := tags.NestedObject.Attributes[name]; !ok {
 			t.Errorf("missing tag attribute %q", name)
 		}
@@ -371,6 +437,71 @@ func TestTagsDataSource_Read_NotFound(t *testing.T) {
 	}
 }
 
+// The list data source reports both tag-values arrays per entry; a tag without
+// them (an older server, or a tag read without an object context) stays null.
+func TestTagsDataSource_Read_ReportsTagValues(t *testing.T) {
+	const response = `{
+  "code": 0,
+  "tags": [
+    {"name": "my_tag1", "allowedValues": ["finance", "engineering"], "assignmentValues": ["finance"]},
+    {"name": "my_tag2"}
+  ]
+}`
+
+	d := newListTagDataSource(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		io.WriteString(w, response)
+	})
+
+	ctx := context.Background()
+	s := tagDataSourceSchema(t, d)
+	tagsAttr, ok := s.Attributes["tags"].(schema.ListNestedAttribute)
+	if !ok {
+		t.Fatal("tags is not a list nested attribute")
+	}
+	itemType, ok := tagsAttr.NestedObject.Type().(types.ObjectType)
+	if !ok {
+		t.Fatalf("tag items are not objects: %T", tagsAttr.NestedObject.Type())
+	}
+
+	raw := tagConfigValue(t, s, ds.TagsDataSourceModel{
+		Metalake: types.StringValue("test_metalake"),
+		Tags:     types.ListNull(itemType),
+	})
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: s, Raw: raw}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+
+	var got ds.TagsDataSourceModel
+	if diags := resp.State.Get(ctx, &got); diags.HasError() {
+		t.Fatalf("read state: %v", diags)
+	}
+	if len(got.Tags.Elements()) != 2 {
+		t.Fatalf("tags = %v, want two entries", got.Tags)
+	}
+
+	first := got.Tags.Elements()[0].(types.Object)
+	if values := tfutil.SetToStrings(first.Attributes()["allowed_values"].(types.Set)); len(values) != 2 {
+		t.Errorf("my_tag1 allowed_values = %v", values)
+	}
+	if values := tfutil.SetToStrings(first.Attributes()["assignment_values"].(types.Set)); len(values) != 1 || values[0] != "finance" {
+		t.Errorf("my_tag1 assignment_values = %v", values)
+	}
+
+	second := got.Tags.Elements()[1].(types.Object)
+	allowed := second.Attributes()["allowed_values"].(types.Set)
+	if !allowed.IsNull() {
+		t.Errorf("my_tag2 allowed_values = %v, want null", allowed)
+	}
+	assignment := second.Attributes()["assignment_values"].(types.Set)
+	if !assignment.IsNull() {
+		t.Errorf("my_tag2 assignment_values = %v, want null", assignment)
+	}
+}
+
 var _ = attr.Type(nil)
 
 // TestTagDataSourceModelsMatchSchema keeps the models in lockstep with the
@@ -396,6 +527,14 @@ func TestTagDataSourceModelsMatchSchema(t *testing.T) {
 	resp = &datasource.SchemaResponse{}
 	ds.NewObjectTagsDataSource().Schema(context.Background(), datasource.SchemaRequest{}, resp)
 	modeltest.AssertSchemaMatches(t, ds.ObjectTagsDataSourceModel{}, resp.Schema.Attributes, resp.Schema.Blocks)
+
+	assignments, ok := resp.Schema.Attributes["assignments"].(schema.ListNestedAttribute)
+	if !ok {
+		t.Fatalf("assignments is %T, want a ListNestedAttribute", resp.Schema.Attributes["assignments"])
+	}
+	if got, want := modeltest.Keys(assignments.NestedObject.Attributes), modeltest.Keys(ds.ObjectTagAssignmentAttrTypes); !slices.Equal(got, want) {
+		t.Errorf("assignments entry attributes = %v, ObjectTagAssignmentAttrTypes = %v", got, want)
+	}
 
 	resp = &datasource.SchemaResponse{}
 	ds.NewTagObjectsDataSource().Schema(context.Background(), datasource.SchemaRequest{}, resp)
