@@ -150,6 +150,20 @@ func IsNotFoundError(err error) bool {
 	return false
 }
 
+// IsConflictError reports whether err is a Gravitino 409. Callers that send a
+// conditional edit use it to turn a stale optimistic-concurrency token into an
+// actionable diagnostic instead of the server's opaque conflict.
+func IsConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode == http.StatusConflict
+	}
+	return false
+}
+
 func errorHint(err error) string {
 	if err == nil {
 		return ""

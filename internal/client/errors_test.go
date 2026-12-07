@@ -95,6 +95,39 @@ func TestIsNotFoundError_NonNotFoundStatuses(t *testing.T) {
 	}
 }
 
+func TestIsConflictError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":1002,"type":"ConflictException","message":"The expected revision is stale"}`))
+	}))
+	defer srv.Close()
+
+	c, _ := New(srv.URL, nil)
+	var out map[string]interface{}
+	err := c.Put(context.Background(), "/metalakes/ml/terms/t", map[string]interface{}{}, &out)
+	if !IsConflictError(err) {
+		t.Errorf("IsConflictError(%v) = false, want true", err)
+	}
+	if IsNotFoundError(err) {
+		t.Error("a 409 is not a 404")
+	}
+
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"code":1001,"type":"RuntimeException","message":"boom"}`))
+		}))
+		c, _ := New(srv.URL, nil)
+		var out map[string]interface{}
+		err := c.Get(context.Background(), "/metalakes/ml/terms/t", &out)
+		if IsConflictError(err) {
+			t.Errorf("IsConflictError(%v) = true for status %d, want false", err, status)
+		}
+		srv.Close()
+	}
+}
+
 func TestNewResourceError_SurfacesStatusTypeAndStack(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
