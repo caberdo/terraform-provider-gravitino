@@ -2,12 +2,12 @@
 page_title: "gravitino_idp_user Data Source - terraform-provider-gravitino"
 subcategory: ""
 description: |-
-  Gets a built-in IDP user. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The built-in IDP REST API also needs gravitino.authenticators = basic (without simple) and gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature, and calls must come from a gravitino.authorization.serviceAdmins service admin, otherwise the endpoint answers HTTP 404.
+  Gets a built-in IDP user. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The enabled flag is reported by Gravitino >= 2.0.0 and is always true on older servers, which have no enable/disable switch. The built-in IDP REST API also needs gravitino.authenticators = basic (without simple) and gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature, and calls must come from a gravitino.authorization.serviceAdmins service admin, otherwise the endpoint answers HTTP 404.
 ---
 
 # gravitino_idp_user Data Source
 
-Gets a built-in IDP user. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The built-in IDP REST API also needs `gravitino.authenticators = basic` (without `simple`) and `gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature`, and calls must come from a `gravitino.authorization.serviceAdmins` service admin, otherwise the endpoint answers HTTP 404.
+Gets a built-in IDP user. Requires Gravitino >= 1.3.0, which introduced the built-in identity provider. The `enabled` flag is reported by Gravitino >= 2.0.0 and is always true on older servers, which have no enable/disable switch. The built-in IDP REST API also needs `gravitino.authenticators = basic` (without `simple`) and `gravitino.server.rest.extensionPackages = org.apache.gravitino.idp.web.rest.feature`, and calls must come from a `gravitino.authorization.serviceAdmins` service admin, otherwise the endpoint answers HTTP 404.
 
 ## Example Usage
 
@@ -26,4 +26,5 @@ data "gravitino_idp_user" "alice" {
 
 ### Read-Only
 
+- `enabled` (Boolean) Whether the user is enabled. Reported by Gravitino >= 2.0.0; always true on older servers, which have no enable/disable switch.
 - `groups` (Set of String) The groups the user belongs to.

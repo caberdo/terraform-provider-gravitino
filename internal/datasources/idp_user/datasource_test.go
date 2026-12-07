@@ -70,8 +70,9 @@ func readIdpUser(t *testing.T, d datasource.DataSource, name string) (*datasourc
 	s := idpUserDataSourceSchema(t)
 
 	config, diags := types.ObjectValueFrom(ctx, s.Type().(types.ObjectType).AttributeTypes(), IdpUserDataSourceModel{
-		Name:   types.StringValue(name),
-		Groups: types.SetNull(types.StringType),
+		Name:    types.StringValue(name),
+		Enabled: types.BoolNull(),
+		Groups:  types.SetNull(types.StringType),
 	})
 	if diags.HasError() {
 		t.Fatalf("failed to build config: %v", diags)
@@ -112,18 +113,21 @@ func TestIdpUserDataSource_Metadata(t *testing.T) {
 func TestIdpUserDataSource_Schema(t *testing.T) {
 	s := idpUserDataSourceSchema(t)
 
-	for _, name := range []string{"name", "groups"} {
+	for _, name := range []string{"name", "enabled", "groups"} {
 		if _, ok := s.Attributes[name]; !ok {
 			t.Fatalf("missing attribute %s", name)
 		}
 	}
 
-	// IdpUser has no enable/disable flag, so `enabled` could never be filled.
-	if _, ok := s.Attributes["enabled"]; ok {
-		t.Error("enabled must not exist: the IDP API has no enable/disable flag")
+	enabled, ok := s.Attributes["enabled"].(schema.BoolAttribute)
+	if !ok {
+		t.Fatalf("enabled is not a bool attribute: %T", s.Attributes["enabled"])
 	}
-	if len(s.Attributes) != 2 {
-		t.Errorf("expected exactly 2 attributes, got %d", len(s.Attributes))
+	if !enabled.Computed {
+		t.Error("enabled must be computed")
+	}
+	if len(s.Attributes) != 3 {
+		t.Errorf("expected exactly 3 attributes, got %d", len(s.Attributes))
 	}
 }
 
@@ -148,12 +152,46 @@ func TestIdpUserDataSource_ReadSpecExample(t *testing.T) {
 	if state.Name.ValueString() != "alice" {
 		t.Errorf("name = %q, want alice", state.Name.ValueString())
 	}
+	// The v1.3.0 response has no enabled field; every user there is enabled.
+	if state.Enabled.IsNull() || state.Enabled.IsUnknown() || !state.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want the 1.3.x default true", state.Enabled)
+	}
 	if state.Groups.IsNull() || state.Groups.IsUnknown() {
 		t.Fatalf("groups must be a known set, got %v", state.Groups)
 	}
 	groups := state.Groups.Elements()
 	if len(groups) != 1 || groups[0].(types.String).ValueString() != "engineers" {
 		t.Errorf("groups = %v, want [engineers]", groups)
+	}
+}
+
+// TestIdpUserDataSource_ReadEnabledOn200 reads the flag Gravitino 2.0.0 added.
+func TestIdpUserDataSource_ReadEnabledOn200(t *testing.T) {
+	const disabledUser = `{
+  "code": 0,
+  "user": {
+    "name": "alice",
+    "enabled": false,
+    "groups": ["engineers"],
+    "audit": {
+      "creator": "gravitino",
+      "createTime": "2023-12-08T06:41:25.595Z"
+    }
+  }
+}`
+
+	d := newIdpUserDataSourceWithServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(disabledUser))
+	})
+
+	resp, state := readIdpUser(t, d, "alice")
+	if resp.Diagnostics.HasError() {
+		logIdpUserDataSourceDiagnostics(t, resp)
+		t.Fatal("unexpected diagnostics errors")
+	}
+	if state.Enabled.IsNull() || state.Enabled.IsUnknown() || state.Enabled.ValueBool() {
+		t.Errorf("enabled = %v, want a known false", state.Enabled)
 	}
 }
 
