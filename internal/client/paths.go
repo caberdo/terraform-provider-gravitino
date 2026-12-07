@@ -52,6 +52,16 @@ func objectPath(metalake, objectType, objectFullName string) string {
 	return metalakePath(metalake) + "/objects/" + url.PathEscape(objectType) + "/" + url.PathEscape(objectFullName)
 }
 
+// kbArticlesPath builds /metalakes/{metalake}/kb-articles.
+func kbArticlesPath(metalake string) string {
+	return collectionPath(metalake, "kb-articles")
+}
+
+// kbArticlePath builds /metalakes/{metalake}/kb-articles/{article}.
+func kbArticlePath(metalake, article string) string {
+	return entityPath(metalake, "kb-articles", article)
+}
+
 // jobRunsPath builds /metalakes/{metalake}/jobs/runs.
 func jobRunsPath(metalake string) string {
 	return metalakePath(metalake) + "/jobs/runs"
