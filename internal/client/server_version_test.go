@@ -341,3 +341,210 @@ func TestCheckPolicyObjectTypesSupportedGatesGravitino200Values(t *testing.T) {
 		})
 	}
 }
+
+// TestCheckRoleValuesSupportedGatesGravitino200Values covers the role value
+// gate: the 19 privileges and 3 securable object types that Gravitino 2.0.0
+// added to roles.yaml are rejected with a diagnostic naming them on every older
+// supported release, accepted on 2.0.0, and never sent to a server of unknown
+// version. The 1.3.1 values must keep working without a version probe.
+func TestCheckRoleValuesSupportedGatesGravitino200Values(t *testing.T) {
+	newPrivileges := []string{
+		"PROBE_TABLE_LIKE", "USE_SECRETS", "INCLUDE_CREDENTIAL_SECRETS", "VIEW_TAG",
+		"VIEW_POLICY", "VIEW_SECRET_PROVIDERS", "CREATE_VIEW", "SELECT_VIEW",
+		"CREATE_SEMANTIC_MODEL", "USE_SEMANTIC_MODEL", "MODIFY_SEMANTIC_MODEL",
+		"MANAGE_DOMAIN", "USE_DOMAIN", "CREATE_ONTOLOGY", "USE_ONTOLOGY",
+		"MODIFY_ONTOLOGY", "VIEW_DEFINITION", "CREATE_DEFINITION", "MANAGE_DEFINITIONS",
+	}
+	newObjectTypes := []string{"DOMAIN", "SEMANTIC_MODEL", "ONTOLOGY"}
+
+	restricted := func() []models.SecurableObject {
+		objects := make([]models.SecurableObject, 0, len(newPrivileges)+len(newObjectTypes))
+		for _, privilege := range newPrivileges {
+			objects = append(objects, models.SecurableObject{
+				FullName:   "ml",
+				Type:       models.ObjectTypeMetalake,
+				Privileges: []models.Privilege{{Name: privilege, Condition: "ALLOW"}},
+			})
+		}
+		for _, objectType := range newObjectTypes {
+			objects = append(objects, models.SecurableObject{
+				FullName:   "ml",
+				Type:       objectType,
+				Privileges: []models.Privilege{{Name: "SELECT_TABLE", Condition: "ALLOW"}},
+			})
+		}
+		return objects
+	}
+
+	for _, version := range []string{"1.1.1", "1.2.1", "1.3.0", "1.3.1"} {
+		c, err := New(versionServer(t, version).URL, nil)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+
+		err = c.CheckRoleValuesSupported(context.Background(), restricted())
+		if err == nil {
+			t.Fatalf("on %s: CheckRoleValuesSupported() = nil, want every 2.0.0 value rejected", version)
+		}
+		wantValues := append([]string{"Gravitino >= 2.0.0", version}, newPrivileges...)
+		wantValues = append(wantValues, newObjectTypes...)
+		for _, want := range wantValues {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("on %s: error %q must mention %q", version, err, want)
+			}
+		}
+	}
+
+	c, err := New(versionServer(t, "2.0.0").URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := c.CheckRoleValuesSupported(context.Background(), restricted()); err != nil {
+		t.Errorf("CheckRoleValuesSupported() on 2.0.0 = %v, want no error", err)
+	}
+
+	// The 1.3.1 values stay valid on every supported release and cost no probe.
+	for _, version := range []string{"1.3.0", "1.3.1", "2.0.0"} {
+		probes := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			probes++
+			w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"` + version + `"}}`))
+		}))
+		t.Cleanup(server.Close)
+
+		c, err := New(server.URL, nil)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		legacy := []models.SecurableObject{
+			{
+				FullName:   "ml",
+				Type:       models.ObjectTypeMetalake,
+				Privileges: []models.Privilege{{Name: "CREATE_CATALOG", Condition: "ALLOW"}},
+			},
+			{
+				FullName:   "catalog1.schema1.table1",
+				Type:       models.ObjectTypeTable,
+				Privileges: []models.Privilege{{Name: "SELECT_TABLE", Condition: "ALLOW"}, {Name: "MODIFY_TABLE", Condition: "DENY"}},
+			},
+			{
+				FullName:   "catalog1.schema1.table1",
+				Type:       models.ObjectTypeFunction,
+				Privileges: []models.Privilege{{Name: "EXECUTE_FUNCTION", Condition: "ALLOW"}},
+			},
+		}
+		if err := c.CheckRoleValuesSupported(context.Background(), legacy); err != nil {
+			t.Errorf("on %s: CheckRoleValuesSupported(1.3.1 values) = %v, want no error", version, err)
+		}
+		if probes != 0 {
+			t.Errorf("on %s: a configuration without 2.0.0 values must not probe GET /api/version, got %d requests", version, probes)
+		}
+	}
+}
+
+// TestCheckRoleValuesSupportedNamesBothKinds asserts the diagnostic names the
+// offending privileges and object types, sorted and deduplicated, when one
+// configuration uses both.
+func TestCheckRoleValuesSupportedNamesBothKinds(t *testing.T) {
+	c, err := New(versionServer(t, "1.3.1").URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	objects := []models.SecurableObject{
+		{
+			FullName: "domain1",
+			Type:     "domain",
+			Privileges: []models.Privilege{
+				{Name: "use_domain", Condition: "ALLOW"},
+				{Name: "MANAGE_DOMAIN", Condition: "ALLOW"},
+			},
+		},
+		{
+			FullName:   "ml",
+			Type:       "METALAKE",
+			Privileges: []models.Privilege{{Name: "USE_DOMAIN", Condition: "DENY"}},
+		},
+	}
+
+	err = c.CheckRoleValuesSupported(context.Background(), objects)
+	if err == nil {
+		t.Fatal("CheckRoleValuesSupported() = nil, want a version diagnostic")
+	}
+	want := `role privilege(s) MANAGE_DOMAIN, USE_DOMAIN and securable object type(s) DOMAIN require Gravitino >= 2.0.0, but the server reports version "1.3.1"`
+	if err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+}
+
+// TestCheckRoleValuesSupportedFailsClosedOnUnknownVersion asserts a 2.0.0-only
+// role value is never sent to a server whose version cannot be established.
+func TestCheckRoleValuesSupportedFailsClosedOnUnknownVersion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "version endpoint is blocked", http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+
+	c, err := New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	err = c.CheckRoleValuesSupported(context.Background(), []models.SecurableObject{{
+		FullName:   "domain1",
+		Type:       "DOMAIN",
+		Privileges: []models.Privilege{{Name: "MANAGE_DOMAIN", Condition: "ALLOW"}},
+	}})
+	if err == nil {
+		t.Fatal("CheckRoleValuesSupported() = nil, want a version-lookup error")
+	}
+	if !strings.Contains(err.Error(), "cannot verify that role privilege(s) MANAGE_DOMAIN and securable object type(s) DOMAIN are supported by the server") {
+		t.Errorf("error = %q, want the version-lookup failure naming the values", err)
+	}
+}
+
+// TestCheckRoleValuesSupportedUnparsableVersion checks an unparsable version
+// fails closed with the usual 2.0.0 diagnostic.
+func TestCheckRoleValuesSupportedUnparsableVersion(t *testing.T) {
+	c, err := New(versionServer(t, "not-a-version").URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	err = c.CheckRoleValuesSupported(context.Background(), []models.SecurableObject{{
+		FullName:   "ml",
+		Type:       "METALAKE",
+		Privileges: []models.Privilege{{Name: "USE_SECRETS", Condition: "ALLOW"}},
+	}})
+	if err == nil {
+		t.Fatal("CheckRoleValuesSupported() = nil, want a version diagnostic")
+	}
+	for _, want := range []string{"role privilege(s) USE_SECRETS", "Gravitino >= 2.0.0", "not-a-version"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q must mention %q", err, want)
+		}
+	}
+}
+
+// TestCheckRoleValuesSupportedObjectTypeOnly covers the diagnostic for a role
+// whose only 2.0.0 value is the securable object type.
+func TestCheckRoleValuesSupportedObjectTypeOnly(t *testing.T) {
+	c, err := New(versionServer(t, "1.3.0").URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	err = c.CheckRoleValuesSupported(context.Background(), []models.SecurableObject{{
+		FullName:   "semantic_model1",
+		Type:       "SEMANTIC_MODEL",
+		Privileges: []models.Privilege{{Name: "SELECT_TABLE", Condition: "ALLOW"}},
+	}})
+	if err == nil {
+		t.Fatal("CheckRoleValuesSupported() = nil, want a version diagnostic")
+	}
+	want := `role securable object type(s) SEMANTIC_MODEL require Gravitino >= 2.0.0, but the server reports version "1.3.0"`
+	if err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+}

@@ -1,6 +1,9 @@
 package models
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestServerVersionAtLeast(t *testing.T) {
 	cases := []struct {
@@ -111,6 +114,74 @@ func TestIndexTypeRequiresGravitino200(t *testing.T) {
 			t.Errorf("IndexTypeRequiresGravitino200(%q) = true, want false", indexType)
 		}
 	}
+}
+
+// TestPrivilegeRequiresGravitino200 asserts the 2.0.0 privilege gate covers
+// exactly the 19 names that Gravitino 2.0.0 added to roles.yaml.
+func TestPrivilegeRequiresGravitino200(t *testing.T) {
+	requires200 := []string{
+		"PROBE_TABLE_LIKE", "USE_SECRETS", "INCLUDE_CREDENTIAL_SECRETS", "VIEW_TAG",
+		"VIEW_POLICY", "VIEW_SECRET_PROVIDERS", "CREATE_VIEW", "SELECT_VIEW",
+		"CREATE_SEMANTIC_MODEL", "USE_SEMANTIC_MODEL", "MODIFY_SEMANTIC_MODEL",
+		"MANAGE_DOMAIN", "USE_DOMAIN", "CREATE_ONTOLOGY", "USE_ONTOLOGY",
+		"MODIFY_ONTOLOGY", "VIEW_DEFINITION", "CREATE_DEFINITION", "MANAGE_DEFINITIONS",
+	}
+	for _, privilege := range requires200 {
+		for _, spelling := range []string{privilege, strings.ToLower(privilege), " " + privilege + " "} {
+			if !PrivilegeRequiresGravitino200(spelling) {
+				t.Errorf("PrivilegeRequiresGravitino200(%q) = false, want true", spelling)
+			}
+		}
+	}
+	if len(requires200) != 19 {
+		t.Fatalf("the 2.0.0 privilege list has %d values, want the 19 the issue names", len(requires200))
+	}
+
+	for _, privilege := range []string{
+		"CREATE_CATALOG", "USE_CATALOG", "CREATE_SCHEMA", "USE_SCHEMA", "CREATE_TABLE",
+		"MODIFY_TABLE", "SELECT_TABLE", "CREATE_FILESET", "WRITE_FILESET", "READ_FILESET",
+		"CREATE_TOPIC", "PRODUCE_TOPIC", "CONSUME_TOPIC", "MANAGE_USERS", "MANAGE_GROUPS",
+		"CREATE_ROLE", "MANAGE_GRANTS", "REGISTER_MODEL", "LINK_MODEL_VERSION", "USE_MODEL",
+		"REGISTER_FUNCTION", "EXECUTE_FUNCTION", "MODIFY_FUNCTION", "CREATE_TAG", "APPLY_TAG",
+		"CREATE_POLICY", "APPLY_POLICY", "REGISTER_JOB_TEMPLATE", "USE_JOB_TEMPLATE",
+		"RUN_JOB", "", "SELECT",
+	} {
+		if PrivilegeRequiresGravitino200(privilege) {
+			t.Errorf("PrivilegeRequiresGravitino200(%q) = true, want false", privilege)
+		}
+	}
+}
+
+// TestAllPrivilegesMatchSpec pins AllPrivileges to the Gravitino v2.0.0
+// roles.yaml#/components/schemas/Privilege enum order.
+func TestAllPrivilegesMatchSpec(t *testing.T) {
+	want := []string{
+		"CREATE_CATALOG", "USE_CATALOG", "CREATE_SCHEMA", "USE_SCHEMA", "CREATE_TABLE",
+		"PROBE_TABLE_LIKE", "MODIFY_TABLE", "SELECT_TABLE", "CREATE_FILESET",
+		"WRITE_FILESET", "READ_FILESET", "CREATE_TOPIC", "PRODUCE_TOPIC",
+		"CONSUME_TOPIC", "MANAGE_USERS", "MANAGE_GROUPS", "CREATE_ROLE",
+		"MANAGE_GRANTS", "REGISTER_MODEL", "LINK_MODEL_VERSION", "USE_MODEL",
+		"USE_SECRETS", "INCLUDE_CREDENTIAL_SECRETS", "REGISTER_FUNCTION",
+		"EXECUTE_FUNCTION", "MODIFY_FUNCTION", "CREATE_TAG", "APPLY_TAG", "VIEW_TAG",
+		"CREATE_POLICY", "APPLY_POLICY", "VIEW_POLICY", "VIEW_SECRET_PROVIDERS",
+		"REGISTER_JOB_TEMPLATE", "USE_JOB_TEMPLATE", "RUN_JOB", "CREATE_VIEW",
+		"SELECT_VIEW", "CREATE_SEMANTIC_MODEL", "USE_SEMANTIC_MODEL",
+		"MODIFY_SEMANTIC_MODEL", "MANAGE_DOMAIN", "USE_DOMAIN", "CREATE_ONTOLOGY",
+		"USE_ONTOLOGY", "MODIFY_ONTOLOGY", "VIEW_DEFINITION", "CREATE_DEFINITION",
+		"MANAGE_DEFINITIONS",
+	}
+	assertStringSlice(t, "AllPrivileges", AllPrivileges, want)
+}
+
+// TestAllObjectTypesMatchSpec pins AllObjectTypes to the Gravitino v2.0.0
+// roles.yaml SecurableObject.type enum order.
+func TestAllObjectTypesMatchSpec(t *testing.T) {
+	want := []string{
+		"METALAKE", "DOMAIN", "CATALOG", "SCHEMA", "TABLE", "FILESET", "TOPIC",
+		"ROLE", "MODEL", "SEMANTIC_MODEL", "ONTOLOGY", "FUNCTION", "TAG", "POLICY",
+		"JOB_TEMPLATE",
+	}
+	assertStringSlice(t, "AllObjectTypes", AllObjectTypes, want)
 }
 
 // TestStatisticsObjectTypesMatchSpec pins the statistics metadataObjectType

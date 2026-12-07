@@ -16,7 +16,8 @@ import (
 // (AtLeast / SupportsExternalType / SupportsGravitino200DataTypes) treat an
 // unknown version as supported, so a failed probe cannot reject a configuration
 // the server would accept. The fail-closed gates (CheckMetadataObjectTypeSupported,
-// CheckPolicyObjectTypesSupported, CheckIndexesSupported) re-probe through
+// CheckPolicyObjectTypesSupported, CheckRoleValuesSupported, CheckIndexesSupported)
+// re-probe through
 // ResolveServerVersion and return an error when the version is still unknown, so
 // a restricted value is never sent to a server of unknown version.
 func (c *Client) DetectServerVersion(ctx context.Context) error {

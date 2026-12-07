@@ -52,10 +52,42 @@ func ObjectTypeRequiresGravitino131(objectType string) bool {
 // ObjectTypeRequiresGravitino200 reports whether a `metadataObjectType` value
 // only exists from Gravitino 2.0.0 on: SEMANTIC_MODEL and ONTOLOGY were added
 // to the shared openapi.yaml enum, and DOMAIN, GLOSSARY_TERM and
-// KNOWLEDGE_BASE_ARTICLE to the owners.yaml enum, in v2.0.0.
+// KNOWLEDGE_BASE_ARTICLE to the owners.yaml enum, in v2.0.0. DOMAIN,
+// SEMANTIC_MODEL and ONTOLOGY are also the securable object types that v2.0.0
+// added to roles.yaml.
 func ObjectTypeRequiresGravitino200(objectType string) bool {
 	switch CanonicalObjectType(objectType) {
 	case ObjectTypeSemanticModel, ObjectTypeOntology, ObjectTypeDomain, ObjectTypeGlossaryTerm, ObjectTypeKnowledgeBaseArticle:
+		return true
+	default:
+		return false
+	}
+}
+
+// PrivilegeRequiresGravitino200 reports whether a roles.yaml#/Privilege name
+// only exists from Gravitino 2.0.0 on. v2.0.0 added these 19 privileges to the
+// enum that v1.3.1 ended at RUN_JOB.
+func PrivilegeRequiresGravitino200(privilege string) bool {
+	switch CanonicalPrivilege(privilege) {
+	case PrivilegeProbeTableLike,
+		PrivilegeUseSecrets,
+		PrivilegeIncludeCredentialSecrets,
+		PrivilegeViewTag,
+		PrivilegeViewPolicy,
+		PrivilegeViewSecretProviders,
+		PrivilegeCreateView,
+		PrivilegeSelectView,
+		PrivilegeCreateSemanticModel,
+		PrivilegeUseSemanticModel,
+		PrivilegeModifySemanticModel,
+		PrivilegeManageDomain,
+		PrivilegeUseDomain,
+		PrivilegeCreateOntology,
+		PrivilegeUseOntology,
+		PrivilegeModifyOntology,
+		PrivilegeViewDefinition,
+		PrivilegeCreateDefinition,
+		PrivilegeManageDefinitions:
 		return true
 	default:
 		return false

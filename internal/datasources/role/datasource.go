@@ -46,7 +46,7 @@ func (d *RolesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 			},
 			"resource_type": schema.StringAttribute{
 				Required:    true,
-				Description: "The type of the metadata object that owns the roles: METALAKE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, FUNCTION, TAG, POLICY or JOB_TEMPLATE.",
+				Description: "The type of the metadata object that owns the roles: METALAKE, DOMAIN, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, SEMANTIC_MODEL, ONTOLOGY, FUNCTION, TAG, POLICY or JOB_TEMPLATE. DOMAIN, SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0.",
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.AllObjectTypes...),
 				},
@@ -76,6 +76,11 @@ func (d *RolesDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 
 	metalake := config.Metalake.ValueString()
 	resource := config.Resource.ValueString()
+
+	if err := d.Client.CheckMetadataObjectTypeSupported(ctx, config.ResourceType.ValueString()); err != nil {
+		resp.Diagnostics.AddError("Gravitino 2.0.0 or newer required for this resource_type", err.Error())
+		return
+	}
 
 	result, err := d.Client.ListRoles(ctx, metalake, config.ResourceType.ValueString(), resource)
 	if err != nil {

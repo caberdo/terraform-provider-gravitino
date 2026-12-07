@@ -33,6 +33,7 @@ type roleFakeServer struct {
 	t                 *testing.T
 	server            *httptest.Server
 	mu                sync.Mutex
+	version           string
 	roles             map[string]models.Role
 	creates           int
 	deletes           int
@@ -45,7 +46,7 @@ type roleFakeServer struct {
 func newRoleFakeServer(t *testing.T) *roleFakeServer {
 	t.Helper()
 
-	f := &roleFakeServer{t: t, roles: map[string]models.Role{}}
+	f := &roleFakeServer{t: t, version: "1.3.1", roles: map[string]models.Role{}}
 	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.server.Close)
 	return f
@@ -107,6 +108,9 @@ func (f *roleFakeServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/version":
+		f.writeJSON(w, http.StatusOK, models.VersionResponse{Code: 0, Version: models.Version{Version: f.version}})
+
 	case r.Method == http.MethodPost && r.URL.Path == "/api/metalakes/ml/roles":
 		var req models.RoleCreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -585,4 +589,106 @@ resource "gravitino_role" "role1" {
 	if overrides != 0 {
 		t.Fatalf("properties must not be pushed through the privilege override endpoint, got %d overrides", overrides)
 	}
+}
+
+// TestAccRoleResource_AcceptsGravitino200Values proves the plan-time validators
+// accept every privilege and securable object type that Gravitino 2.0.0 added,
+// and that a full apply on a 2.0.0 server stores them unchanged.
+func TestAccRoleResource_AcceptsGravitino200Values(t *testing.T) {
+	fake := newRoleFakeServer(t)
+	fake.version = "2.0.0"
+	t.Setenv("GRAVITINO_URI", fake.server.URL)
+
+	privileges := []string{
+		"PROBE_TABLE_LIKE", "USE_SECRETS", "INCLUDE_CREDENTIAL_SECRETS", "VIEW_TAG",
+		"VIEW_POLICY", "VIEW_SECRET_PROVIDERS", "CREATE_VIEW", "SELECT_VIEW",
+		"CREATE_SEMANTIC_MODEL", "USE_SEMANTIC_MODEL", "MODIFY_SEMANTIC_MODEL",
+		"MANAGE_DOMAIN", "USE_DOMAIN", "CREATE_ONTOLOGY", "USE_ONTOLOGY",
+		"MODIFY_ONTOLOGY", "VIEW_DEFINITION", "CREATE_DEFINITION", "MANAGE_DEFINITIONS",
+	}
+	objectTypes := []string{"DOMAIN", "SEMANTIC_MODEL", "ONTOLOGY"}
+
+	var config strings.Builder
+	config.WriteString("resource \"gravitino_role\" \"role1\" {\n  metalake = \"ml\"\n  name     = \"role1\"\n  securable_objects = [\n")
+	for _, privilege := range privileges {
+		fmt.Fprintf(&config, "    {\n      full_name  = \"ml\"\n      type       = \"METALAKE\"\n      privileges = [{ name = %q, condition = \"ALLOW\" }]\n    },\n", privilege)
+	}
+	for i, objectType := range objectTypes {
+		fmt.Fprintf(&config, "    {\n      full_name  = %q\n      type       = %q\n      privileges = [{ name = %q, condition = \"ALLOW\" }]\n    },\n",
+			"object"+objectType, objectType, privileges[i])
+	}
+	config.WriteString("  ]\n}\n")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: roleTestAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: config.String(),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("gravitino_role.role1", "id", "ml.role1"),
+					resource.TestCheckResourceAttr("gravitino_role.role1", "securable_objects.#", "22"),
+					func(*terraform.State) error {
+						role, ok := fake.storedRole("role1")
+						if !ok {
+							return fmt.Errorf("role1 is not stored by the server")
+						}
+						if len(role.SecurableObjects) != 22 {
+							return fmt.Errorf("expected 22 securable objects, got %d", len(role.SecurableObjects))
+						}
+						gotPrivileges := map[string]bool{}
+						gotObjectTypes := map[string]bool{}
+						for _, object := range role.SecurableObjects {
+							gotObjectTypes[strings.ToUpper(object.Type)] = true
+							for _, privilege := range object.Privileges {
+								gotPrivileges[strings.ToUpper(privilege.Name)] = true
+							}
+						}
+						for _, privilege := range privileges {
+							if !gotPrivileges[privilege] {
+								return fmt.Errorf("the server does not hold the privilege %s", privilege)
+							}
+						}
+						for _, objectType := range objectTypes {
+							if !gotObjectTypes[objectType] {
+								return fmt.Errorf("the server does not hold the object type %s", objectType)
+							}
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+// TestAccRoleResource_RejectsGravitino200ValuesBefore200 proves the value gate
+// runs through Terraform Core: the same configuration is refused on a 1.3.1
+// server with an explicit diagnostic instead of the server's opaque 400.
+func TestAccRoleResource_RejectsGravitino200ValuesBefore200(t *testing.T) {
+	fake := newRoleFakeServer(t)
+	fake.version = "1.3.1"
+	t.Setenv("GRAVITINO_URI", fake.server.URL)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: roleTestAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "gravitino_role" "role1" {
+  metalake = "ml"
+  name     = "role1"
+  securable_objects = [{
+    full_name = "domain1"
+    type      = "DOMAIN"
+    privileges = [{
+      name      = "MANAGE_DOMAIN"
+      condition = "ALLOW"
+    }]
+  }]
+}
+`,
+				ExpectError: regexp.MustCompile(`(?s)Gravitino 2\.0\.0.*MANAGE_DOMAIN`),
+			},
+		},
+	})
 }
