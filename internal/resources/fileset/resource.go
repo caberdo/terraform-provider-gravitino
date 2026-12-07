@@ -10,6 +10,7 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/resources/resourceutil"
 	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -37,16 +38,18 @@ func New() resource.Resource {
 }
 
 type FilesetResourceModel struct {
-	ID              types.String `tfsdk:"id"`
-	Metalake        types.String `tfsdk:"metalake"`
-	Catalog         types.String `tfsdk:"catalog"`
-	Schema          types.String `tfsdk:"schema"`
-	Name            types.String `tfsdk:"name"`
-	Comment         types.String `tfsdk:"comment"`
-	Type            types.String `tfsdk:"type"`
-	StorageLocation types.String `tfsdk:"storage_location"`
-	Properties      types.Map    `tfsdk:"properties"`
-	Audit           types.Object `tfsdk:"audit"`
+	ID               types.String `tfsdk:"id"`
+	Metalake         types.String `tfsdk:"metalake"`
+	Catalog          types.String `tfsdk:"catalog"`
+	Schema           types.String `tfsdk:"schema"`
+	Name             types.String `tfsdk:"name"`
+	Comment          types.String `tfsdk:"comment"`
+	Type             types.String `tfsdk:"type"`
+	StorageLocation  types.String `tfsdk:"storage_location"`
+	Properties       types.Map    `tfsdk:"properties"`
+	SecretBindings   types.Map    `tfsdk:"secret_bindings"`
+	SecretReferences types.Map    `tfsdk:"secret_references"`
+	Audit            types.Object `tfsdk:"audit"`
 }
 
 var AuditAttrTypes = models.AuditAttrTypes
@@ -134,6 +137,53 @@ func (r *FilesetResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Description: "A map of key-value properties for the fileset. Adding, changing and removing entries is applied in place.",
 				PlanModifiers: []planmodifier.Map{
 					mapplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"secret_bindings": schema.MapNestedAttribute{
+				Optional: true,
+				Description: "Secret bindings written through a registered secrets provider, keyed by property " +
+					"name. Each entry names the provider and carries the plaintext secret; Gravitino writes the " +
+					"secret through the provider and persists a URN as the property value. `plaintext` is " +
+					"write-only: it is sent on create and update, never returned by the API and never refreshed " +
+					"into state. Removing an entry removes the property with a removeProperty request. Must not " +
+					"overlap with `secret_references`. Requires Gravitino >= 2.0.0, which shipped the secrets API.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"provider": schema.StringAttribute{
+							Required:    true,
+							Description: "Registered secrets-provider instance name.",
+						},
+						"plaintext": schema.StringAttribute{
+							Required:  true,
+							Sensitive: true,
+							Description: "The plaintext secret to write through the provider. Write-only: the server " +
+								"stores a URN and never returns the plaintext.",
+						},
+					},
+				},
+			},
+			"secret_references": schema.MapNestedAttribute{
+				Optional: true,
+				Description: "Secret references that point at an external locator, keyed by property name. Each " +
+					"entry names the provider and the provider-specific locator attributes; the server builds and " +
+					"persists a URN as the property value. Removing an entry removes the property with a " +
+					"removeProperty request. Must not overlap with `secret_bindings`. Requires Gravitino >= 2.0.0, " +
+					"which shipped the secrets API.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"provider": schema.StringAttribute{
+							Required:    true,
+							Description: "Registered secrets-provider instance name.",
+						},
+						"attributes": schema.MapAttribute{
+							Required:    true,
+							ElementType: types.StringType,
+							Description: "Provider-specific locator keys; must contain at least one entry.",
+							Validators: []validator.Map{
+								mapvalidator.SizeAtLeast(1),
+							},
+						},
+					},
 				},
 			},
 			"audit": schema.ObjectAttribute{
@@ -239,16 +289,26 @@ func (r *FilesetResource) Create(ctx context.Context, req resource.CreateRequest
 
 	tflog.Debug(ctx, "Creating fileset", map[string]interface{}{"metalake": plan.Metalake.ValueString(), "catalog": plan.Catalog.ValueString(), "schema": plan.Schema.ValueString(), "name": plan.Name.ValueString()})
 
+	if err := models.CheckSecretOverlap(plan.SecretBindings, plan.SecretReferences); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("secret_references"), "Overlapping secret property", err.Error())
+		return
+	}
+	if !r.checkSecretFieldsSupported(&resp.Diagnostics, plan.SecretBindings, plan.SecretReferences) {
+		return
+	}
+
 	// comment, type, storage_location and properties are Optional+Computed, so an
 	// attribute omitted from the configuration is UNKNOWN at this point. Sending
 	// the zero value is correct for them: the fields are nullable/optional in
 	// FilesetCreateRequest and the server fills in the defaults.
 	createReq := &models.FilesetCreateRequest{
-		Name:            plan.Name.ValueString(),
-		Comment:         plan.Comment.ValueString(),
-		Type:            plan.Type.ValueString(),
-		StorageLocation: plan.StorageLocation.ValueString(),
-		Properties:      tfutil.StringMap(ctx, plan.Properties, &resp.Diagnostics),
+		Name:             plan.Name.ValueString(),
+		Comment:          plan.Comment.ValueString(),
+		Type:             plan.Type.ValueString(),
+		StorageLocation:  plan.StorageLocation.ValueString(),
+		Properties:       tfutil.StringMap(ctx, plan.Properties, &resp.Diagnostics),
+		SecretBindings:   models.SecretBindingsFromTF(ctx, plan.SecretBindings, &resp.Diagnostics),
+		SecretReferences: models.SecretReferencesFromTF(ctx, plan.SecretReferences, &resp.Diagnostics),
 	}
 	if resp.Diagnostics.HasError() {
 		return
@@ -313,8 +373,16 @@ func (r *FilesetResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	tflog.Debug(ctx, "Updating fileset", map[string]interface{}{"metalake": state.Metalake.ValueString(), "catalog": state.Catalog.ValueString(), "schema": state.Schema.ValueString(), "name": oldName})
 
+	if err := models.CheckSecretOverlap(plan.SecretBindings, plan.SecretReferences); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("secret_references"), "Overlapping secret property", err.Error())
+		return
+	}
+	if !r.checkSecretFieldsSupported(&resp.Diagnostics, plan.SecretBindings, plan.SecretReferences) {
+		return
+	}
+
 	// storage_location and the parents are RequiresReplace, so only name, type,
-	// comment and properties can reach this point.
+	// comment, properties and the secret maps can reach this point.
 	var updates []interface{}
 
 	if !plan.Name.IsUnknown() && !plan.Name.Equal(state.Name) {
@@ -371,6 +439,33 @@ func (r *FilesetResource) Update(ctx context.Context, req resource.UpdateRequest
 		}
 	}
 
+	// One changed property yields exactly one setSecretBinding or
+	// setSecretReference; a property that no longer holds either is removed with
+	// removeProperty. An unknown value is resolved during apply, so it is not
+	// diffed.
+	if models.SecretMapsKnown(plan.SecretBindings, plan.SecretReferences) &&
+		(!plan.SecretBindings.Equal(state.SecretBindings) || !plan.SecretReferences.Equal(state.SecretReferences)) {
+		changes := models.DiffSecretProperties(
+			models.SecretBindingsFromTF(ctx, state.SecretBindings, &resp.Diagnostics),
+			models.SecretReferencesFromTF(ctx, state.SecretReferences, &resp.Diagnostics),
+			models.SecretBindingsFromTF(ctx, plan.SecretBindings, &resp.Diagnostics),
+			models.SecretReferencesFromTF(ctx, plan.SecretReferences, &resp.Diagnostics),
+		)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		for _, change := range changes {
+			switch {
+			case change.Binding != nil:
+				updates = append(updates, models.NewSetFilesetSecretBindingRequest(change.Property, *change.Binding))
+			case change.Reference != nil:
+				updates = append(updates, models.NewSetFilesetSecretReferenceRequest(change.Property, *change.Reference))
+			default:
+				updates = append(updates, models.NewRemoveFilesetPropertyRequest(change.Property))
+			}
+		}
+	}
+
 	if len(updates) == 0 {
 		// Nothing to send. A provider-produced state must not contain unknown
 		// values, so every unresolved field of the plan is written from the prior
@@ -381,6 +476,8 @@ func (r *FilesetResource) Update(ctx context.Context, req resource.UpdateRequest
 		plan.Type = tfutil.StringOrPrevious(plan.Type, state.Type)
 		plan.StorageLocation = tfutil.StringOrPrevious(plan.StorageLocation, state.StorageLocation)
 		plan.Properties = tfutil.MapOrPrevious(ctx, plan.Properties, state.Properties)
+		plan.SecretBindings = tfutil.MapOrPrevious(ctx, plan.SecretBindings, state.SecretBindings)
+		plan.SecretReferences = tfutil.MapOrPrevious(ctx, plan.SecretReferences, state.SecretReferences)
 		plan.Audit = tfutil.ObjectOrPrevious(ctx, plan.Audit, state.Audit)
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		tflog.Debug(ctx, "Updated fileset", map[string]interface{}{"metalake": plan.Metalake.ValueString(), "catalog": plan.Catalog.ValueString(), "schema": plan.Schema.ValueString(), "name": plan.Name.ValueString()})
@@ -399,6 +496,11 @@ func (r *FilesetResource) Update(ctx context.Context, req resource.UpdateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
+
+	// A provider-produced state must never contain unknown values, also not for
+	// the write-only secret maps.
+	plan.SecretBindings = tfutil.MapOrPrevious(ctx, plan.SecretBindings, state.SecretBindings)
+	plan.SecretReferences = tfutil.MapOrPrevious(ctx, plan.SecretReferences, state.SecretReferences)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 
@@ -426,6 +528,20 @@ func (r *FilesetResource) Delete(ctx context.Context, req resource.DeleteRequest
 	}
 
 	tflog.Debug(ctx, "Deleted fileset", map[string]interface{}{"metalake": state.Metalake.ValueString(), "catalog": state.Catalog.ValueString(), "schema": state.Schema.ValueString(), "name": state.Name.ValueString()})
+}
+
+// checkSecretFieldsSupported rejects a server that predates Gravitino 2.0.0,
+// which shipped the secrets API, when the plan configures a secret binding or
+// reference. An unknown version stays permissive, matching client.AtLeast.
+func (r *FilesetResource) checkSecretFieldsSupported(diags *diag.Diagnostics, bindings, references types.Map) bool {
+	if len(models.SecretPropertyNames(bindings, references)) == 0 {
+		return true
+	}
+	if err := r.Client.CheckMinimumVersion(2, 0, 0, "the gravitino_fileset secret_bindings and secret_references attributes"); err != nil {
+		diags.AddError("Gravitino 2.0.0 or newer required", err.Error())
+		return false
+	}
+	return true
 }
 
 func (r *FilesetResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -482,9 +598,10 @@ func mergeFilesetResponse(ctx context.Context, diags *diag.Diagnostics, metalake
 		if model.Properties.IsUnknown() || model.Properties.IsNull() {
 			// No configured property set (create with the attribute omitted, or an
 			// import): adopt the server's map, minus the properties Gravitino manages
-			// itself, so the value is known after apply and no server-only key leaks
-			// into state.
-			props, d := types.MapValueFrom(ctx, types.StringType, serverProperties(fileset.Properties))
+			// itself and the ones a secret binding or reference owns (their server
+			// value is a provider URN, not a configured property value), so the value
+			// is known after apply and no server-only key leaks into state.
+			props, d := types.MapValueFrom(ctx, types.StringType, serverProperties(fileset.Properties, models.SecretPropertyNames(model.SecretBindings, model.SecretReferences)))
 			diags.Append(d...)
 			if !diags.HasError() {
 				model.Properties = props
@@ -521,11 +638,14 @@ var serverManagedProperties = map[string]struct{}{
 }
 
 // serverProperties returns the server's property map without the keys Gravitino
-// manages itself.
-func serverProperties(props map[string]string) map[string]string {
+// manages itself and without the keys a secret binding or reference owns.
+func serverProperties(props map[string]string, secretProperties map[string]struct{}) map[string]string {
 	out := make(map[string]string, len(props))
 	for k, v := range props {
 		if _, managed := serverManagedProperties[k]; managed {
+			continue
+		}
+		if _, secret := secretProperties[k]; secret {
 			continue
 		}
 		out[k] = v

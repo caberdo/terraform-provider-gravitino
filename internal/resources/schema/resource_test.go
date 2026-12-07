@@ -125,13 +125,15 @@ func unitSchemaModel(t *testing.T, s resourceSchema.Schema, comment string, prop
 	t.Helper()
 
 	m := resourceschema.SchemaResourceModel{
-		ID:         types.StringValue("my_metalake.my_catalog.my_hive_schema"),
-		Metalake:   types.StringValue("my_metalake"),
-		Catalog:    types.StringValue("my_catalog"),
-		Name:       types.StringValue("my_hive_schema"),
-		Comment:    types.StringNull(),
-		Properties: types.MapNull(types.StringType),
-		Audit:      types.ObjectNull(unitAuditTypes(t, s)),
+		ID:               types.StringValue("my_metalake.my_catalog.my_hive_schema"),
+		Metalake:         types.StringValue("my_metalake"),
+		Catalog:          types.StringValue("my_catalog"),
+		Name:             types.StringValue("my_hive_schema"),
+		Comment:          types.StringNull(),
+		Properties:       types.MapNull(types.StringType),
+		SecretBindings:   types.MapNull(models.SecretBindingType()),
+		SecretReferences: types.MapNull(models.SecretReferenceType()),
+		Audit:            types.ObjectNull(unitAuditTypes(t, s)),
 	}
 	if comment != "" {
 		m.Comment = types.StringValue(comment)

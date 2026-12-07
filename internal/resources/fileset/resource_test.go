@@ -106,16 +106,18 @@ func unitFilesetModel(t *testing.T, s resourceSchema.Schema) res.FilesetResource
 	t.Helper()
 
 	return res.FilesetResourceModel{
-		ID:              types.StringValue("my_metalake.my_catalog.my_schema.fileset1"),
-		Metalake:        types.StringValue("my_metalake"),
-		Catalog:         types.StringValue("my_catalog"),
-		Schema:          types.StringValue("my_schema"),
-		Name:            types.StringValue("fileset1"),
-		Comment:         types.StringNull(),
-		Type:            types.StringNull(),
-		StorageLocation: types.StringNull(),
-		Properties:      types.MapNull(types.StringType),
-		Audit:           types.ObjectNull(res.AuditAttrTypes),
+		ID:               types.StringValue("my_metalake.my_catalog.my_schema.fileset1"),
+		Metalake:         types.StringValue("my_metalake"),
+		Catalog:          types.StringValue("my_catalog"),
+		Schema:           types.StringValue("my_schema"),
+		Name:             types.StringValue("fileset1"),
+		Comment:          types.StringNull(),
+		Type:             types.StringNull(),
+		StorageLocation:  types.StringNull(),
+		Properties:       types.MapNull(types.StringType),
+		SecretBindings:   types.MapNull(models.SecretBindingType()),
+		SecretReferences: types.MapNull(models.SecretReferenceType()),
+		Audit:            types.ObjectNull(res.AuditAttrTypes),
 	}
 }
 
