@@ -256,6 +256,51 @@ provider "gravitino" {
 }
 ```
 
+## Active roles (Gravitino 2.0.0)
+
+By default Gravitino evaluates every request against every role the caller holds.
+`active_roles` narrows that set by sending `X-Gravitino-Active-Roles` on every request, so a
+workload runs with only the roles it needs. Narrowing never widens access: the server checks the
+names against the caller's grants, and a `DENY` held by any role still applies.
+
+```hcl
+provider "gravitino" {
+  uri          = "http://localhost:8090"
+  auth         = "basic"
+  username     = "admin"
+  password     = var.gravitino_password
+  active_roles = ["analyst", "reader"]
+}
+```
+
+Role names are sent in a deterministic (sorted) order and percent-encoded as the
+[Gravitino documentation](https://github.com/apache/gravitino/blob/branch-2.0/docs/security/access-control.md#narrowing-access-with-active-roles)
+requires, so a non-ASCII name such as `vrf_角色` travels as `vrf_%E8%A7%92%E8%89%B2`. The keywords
+`ALL` and `NONE` are sent verbatim. An unset or empty set sends no header, which the server reads as
+`ALL`. Configuring `active_roles` against a server older than 2.0.0 fails the provider
+configuration with a diagnostic instead of silently sending a header the server ignores.
+
+`active_roles` is a **per-provider** setting: Terraform has no per-resource argument for it. To
+apply a different set of roles to one resource, declare a second provider block with an alias and
+select it from that resource:
+
+```hcl
+provider "gravitino" {
+  alias = "narrowed"
+  # uri, auth and the other settings are not inherited by an aliased block
+  uri          = "http://localhost:8090"
+  auth         = "basic"
+  username     = "admin"
+  password     = var.gravitino_password
+  active_roles = ["reader"]
+}
+
+resource "gravitino_catalog" "read_only_view" {
+  provider = gravitino.narrowed
+  # ...
+}
+```
+
 ## Community
 
 - [Issues and feature requests](https://github.com/caberdo/terraform-provider-gravitino/issues)
@@ -269,6 +314,7 @@ provider "gravitino" {
 
 ### Optional
 
+- `active_roles` (Set of String) Roles to activate on every Gravitino API request, sent as the `X-Gravitino-Active-Roles` header. The server evaluates each request against the union of just these roles instead of every role the caller holds, which narrows but never widens access; a `DENY` carried by any role still applies. Role names are matched exactly and percent-encoded as they are sent, so non-ASCII names, commas and a literal `%` are supported. The keyword `ALL` activates every role and `NONE` activates none; an unset or empty set sends no header, which the server reads as `ALL`. Requires Gravitino >= 2.0.0; configuring it against an older server is a configure-time error. This is a per-provider setting: Terraform has no per-resource argument for it, so declare a second `provider "gravitino"` block with `alias` and select it from a resource with `provider = gravitino.<alias>` to vary the active roles per resource. Can also be set via the comma-separated GRAVITINO_ACTIVE_ROLES environment variable.
 - `auth` (String) Authentication method: 'none', 'simple', 'basic', 'oauth', or 'kerberos'. 'simple' authenticates as the OS user (honouring the GRAVITINO_USER environment variable). Can also be set via GRAVITINO_AUTH environment variable.
 - `kerberos_keytab` (String, Sensitive) Path to Kerberos keytab file. Can also be set via GRAVITINO_KERBEROS_KEYTAB environment variable.
 - `kerberos_principal` (String) Kerberos principal (e.g. HTTP/server@REALM). Can also be set via GRAVITINO_KERBEROS_PRINCIPAL environment variable.
