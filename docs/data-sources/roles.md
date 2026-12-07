@@ -30,7 +30,7 @@ output "role_names" {
 
 - `metalake` (String) The metalake name.
 - `resource` (String) The full name of the metadata object, relative to the metalake (without the metalake prefix): the metalake name itself for a METALAKE, 'my_catalog' for a CATALOG, 'my_catalog.my_schema' for a SCHEMA and 'my_catalog.my_schema.my_table' for a TABLE. Gravitino rejects a metalake prefix on anything but a METALAKE with HTTP 400 IllegalNamespaceException.
-- `resource_type` (String) The type of the metadata object that owns the roles: METALAKE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, FUNCTION, TAG, POLICY or JOB_TEMPLATE.
+- `resource_type` (String) The type of the metadata object that owns the roles: METALAKE, DOMAIN, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, SEMANTIC_MODEL, ONTOLOGY, FUNCTION, TAG, POLICY or JOB_TEMPLATE. DOMAIN, SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0.
 
 ### Read-Only
 

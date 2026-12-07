@@ -168,3 +168,115 @@ func TestRolesDataSource_ReadError(t *testing.T) {
 		t.Fatalf("unexpected summary: %s", resp.Diagnostics.Errors()[0].Summary())
 	}
 }
+
+// TestRolesDataSource_Read_RejectsGravitino200ResourceTypeBefore200 asserts the
+// 2.0.0 metadata object types are refused with a version diagnostic on a 1.3.1
+// server, before the list request that the API would answer with an opaque 400.
+func TestRolesDataSource_Read_RejectsGravitino200ResourceTypeBefore200(t *testing.T) {
+	listCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		if r.URL.Path == "/api/version" {
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"1.3.1"}}`))
+			return
+		}
+		listCalls++
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	c, err := client.New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("failed to build client: %v", err)
+	}
+	d := ds.New()
+	d.(*ds.RolesDataSource).SetClient(c)
+
+	ctx := context.Background()
+	schemaResp := &datasource.SchemaResponse{}
+	d.Schema(ctx, datasource.SchemaRequest{}, schemaResp)
+
+	configObj, diags := types.ObjectValueFrom(ctx, schemaResp.Schema.Type().(types.ObjectType).AttributeTypes(), ds.RolesDataSourceModel{
+		Metalake:     types.StringValue("probe_ml"),
+		ResourceType: types.StringValue("DOMAIN"),
+		Resource:     types.StringValue("domain1"),
+		Names:        types.ListNull(types.StringType),
+	})
+	if diags.HasError() {
+		t.Fatalf("failed to create config object: %v", diags)
+	}
+	raw, err := configObj.ToTerraformValue(ctx)
+	if err != nil {
+		t.Fatalf("failed to convert config: %v", err)
+	}
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: schemaResp.Schema, Raw: raw}}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic")
+	}
+	first := resp.Diagnostics.Errors()[0]
+	for _, want := range []string{"DOMAIN", "2.0.0", "1.3.1"} {
+		if !strings.Contains(first.Detail(), want) {
+			t.Errorf("detail = %q, want %q", first.Detail(), want)
+		}
+	}
+	if listCalls != 0 {
+		t.Errorf("the roles must not be listed, got %d requests", listCalls)
+	}
+}
+
+// TestRolesDataSource_Read_AcceptsGravitino200ResourceType asserts a 2.0.0
+// server serves the roles of a DOMAIN.
+func TestRolesDataSource_Read_AcceptsGravitino200ResourceType(t *testing.T) {
+	var requestPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		if r.URL.Path == "/api/version" {
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"2.0.0"}}`))
+			return
+		}
+		requestPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"code": 0, "names": [ "role1" ]}`))
+	}))
+	defer server.Close()
+
+	c, err := client.New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("failed to build client: %v", err)
+	}
+	d := ds.New()
+	d.(*ds.RolesDataSource).SetClient(c)
+
+	ctx := context.Background()
+	schemaResp := &datasource.SchemaResponse{}
+	d.Schema(ctx, datasource.SchemaRequest{}, schemaResp)
+
+	configObj, diags := types.ObjectValueFrom(ctx, schemaResp.Schema.Type().(types.ObjectType).AttributeTypes(), ds.RolesDataSourceModel{
+		Metalake:     types.StringValue("probe_ml"),
+		ResourceType: types.StringValue("DOMAIN"),
+		Resource:     types.StringValue("domain1"),
+		Names:        types.ListNull(types.StringType),
+	})
+	if diags.HasError() {
+		t.Fatalf("failed to create config object: %v", diags)
+	}
+	raw, err := configObj.ToTerraformValue(ctx)
+	if err != nil {
+		t.Fatalf("failed to convert config: %v", err)
+	}
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: schemaResp.Schema, Raw: raw}}, resp)
+
+	if resp.Diagnostics.HasError() {
+		for _, diag := range resp.Diagnostics.Errors() {
+			t.Logf("diag error: %s: %s", diag.Summary(), diag.Detail())
+		}
+		t.Fatal("unexpected diagnostics errors")
+	}
+	if requestPath != "/api/metalakes/probe_ml/objects/DOMAIN/domain1/roles" {
+		t.Fatalf("unexpected request path %q", requestPath)
+	}
+}

@@ -134,7 +134,7 @@ func (r *RoleResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 						},
 						"type": schema.StringAttribute{
 							Required:    true,
-							Description: "The type of the securable object: METALAKE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, FUNCTION, TAG, POLICY or JOB_TEMPLATE. FUNCTION requires Gravitino >= 1.3.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.",
+							Description: "The type of the securable object: METALAKE, DOMAIN, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE, MODEL, SEMANTIC_MODEL, ONTOLOGY, FUNCTION, TAG, POLICY or JOB_TEMPLATE. FUNCTION requires Gravitino >= 1.3.0, and DOMAIN, SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.",
 							Validators: []validator.String{
 								stringvalidator.OneOf(models.AllObjectTypes...),
 							},
@@ -146,7 +146,7 @@ func (r *RoleResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 								Attributes: map[string]schema.Attribute{
 									"name": schema.StringAttribute{
 										Required:    true,
-										Description: "The privilege name, e.g. SELECT_TABLE. The function privileges REGISTER_FUNCTION, EXECUTE_FUNCTION and MODIFY_FUNCTION require Gravitino >= 1.3.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.",
+										Description: "The privilege name, e.g. SELECT_TABLE. The function privileges REGISTER_FUNCTION, EXECUTE_FUNCTION and MODIFY_FUNCTION require Gravitino >= 1.3.0. PROBE_TABLE_LIKE, USE_SECRETS, INCLUDE_CREDENTIAL_SECRETS, VIEW_TAG, VIEW_POLICY, VIEW_SECRET_PROVIDERS, CREATE_VIEW, SELECT_VIEW, CREATE_SEMANTIC_MODEL, USE_SEMANTIC_MODEL, MODIFY_SEMANTIC_MODEL, MANAGE_DOMAIN, USE_DOMAIN, CREATE_ONTOLOGY, USE_ONTOLOGY, MODIFY_ONTOLOGY, VIEW_DEFINITION, CREATE_DEFINITION and MANAGE_DEFINITIONS require Gravitino >= 2.0.0. Gravitino is case-insensitive on input but always serialises lower case, so this provider reports the canonical upper-case spelling in the state.",
 										Validators: []validator.String{
 											stringvalidator.OneOf(models.AllPrivileges...),
 										},
@@ -211,6 +211,10 @@ func (r *RoleResource) Create(ctx context.Context, req resource.CreateRequest, r
 	objects := securableObjectsFromTF(ctx, plan.SecurableObjects)
 	if err := r.checkFunctionAuthorization(objects); err != nil {
 		resp.Diagnostics.AddError("Gravitino 1.3.0 or newer required for function authorization", err.Error())
+		return
+	}
+	if err := r.Client.CheckRoleValuesSupported(ctx, objects); err != nil {
+		resp.Diagnostics.AddError("Gravitino 2.0.0 or newer required for the role's privileges or securable object types", err.Error())
 		return
 	}
 
@@ -294,6 +298,10 @@ func (r *RoleResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		}
 		if err := r.checkFunctionAuthorization(overrides); err != nil {
 			resp.Diagnostics.AddError("Gravitino 1.3.0 or newer required for function authorization", err.Error())
+			return
+		}
+		if err := r.Client.CheckRoleValuesSupported(ctx, overrides); err != nil {
+			resp.Diagnostics.AddError("Gravitino 2.0.0 or newer required for the role's privileges or securable object types", err.Error())
 			return
 		}
 
