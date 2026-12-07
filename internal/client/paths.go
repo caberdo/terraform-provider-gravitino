@@ -84,6 +84,17 @@ func jobRunsPath(metalake string) string {
 	return metalakePath(metalake) + "/jobs/runs"
 }
 
+// semanticModelsPath builds
+// /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models.
+func semanticModelsPath(metalake, catalog, schema string) string {
+	return catalogCollectionPath(metalake, catalog, schema, "semantic-models")
+}
+
+// semanticModelPath builds .../semantic-models/{semanticModel}.
+func semanticModelPath(metalake, catalog, schema, name string) string {
+	return catalogEntityPath(metalake, catalog, schema, "semantic-models", name)
+}
+
 // jobRunPath builds /metalakes/{metalake}/jobs/runs/{jobID}.
 func jobRunPath(metalake, jobID string) string {
 	return jobRunsPath(metalake) + "/" + url.PathEscape(jobID)
