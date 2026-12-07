@@ -13,6 +13,7 @@ import (
 	dsauthentication "github.com/gravitino/terraform-provider-gravitino/internal/datasources/authentication"
 	dscatalog "github.com/gravitino/terraform-provider-gravitino/internal/datasources/catalog"
 	dscredential "github.com/gravitino/terraform-provider-gravitino/internal/datasources/credential"
+	dsdomain "github.com/gravitino/terraform-provider-gravitino/internal/datasources/domain"
 	dsfileset "github.com/gravitino/terraform-provider-gravitino/internal/datasources/fileset"
 	dsfunction "github.com/gravitino/terraform-provider-gravitino/internal/datasources/function"
 	dsgroup "github.com/gravitino/terraform-provider-gravitino/internal/datasources/group"
@@ -39,6 +40,7 @@ import (
 	dsview "github.com/gravitino/terraform-provider-gravitino/internal/datasources/view"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models"
 	rscatalog "github.com/gravitino/terraform-provider-gravitino/internal/resources/catalog"
+	rsdomain "github.com/gravitino/terraform-provider-gravitino/internal/resources/domain"
 	rsfileset "github.com/gravitino/terraform-provider-gravitino/internal/resources/fileset"
 	rsfunction "github.com/gravitino/terraform-provider-gravitino/internal/resources/function"
 	rsgroup "github.com/gravitino/terraform-provider-gravitino/internal/resources/group"
@@ -542,6 +544,10 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dspolicy.NewDataSource,
 		dspolicy.NewObjectPoliciesDataSource,
 		dspolicy.NewPolicyObjectsDataSource,
+		dsdomain.NewListDataSource,
+		dsdomain.NewDataSource,
+		dsdomain.NewDomainObjectsDataSource,
+		dsdomain.NewObjectDomainsDataSource,
 		dscredential.New,
 		dssecrets.New,
 		dsrole.New,
@@ -582,6 +588,7 @@ func (p *GravitinoProvider) Resources(_ context.Context) []func() resource.Resou
 		rsstatistics.NewPartition,
 		rspolicy.New,
 		rspolicy.NewAssociation,
+		rsdomain.New,
 		rsrole.NewRoleResource,
 		rsuser.New,
 		rsidpuser.New,
