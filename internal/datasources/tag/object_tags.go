@@ -11,8 +11,10 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -37,6 +39,23 @@ type ObjectTagsDataSourceModel struct {
 	ObjectType     types.String `tfsdk:"object_type"`
 	ObjectFullName types.String `tfsdk:"object_full_name"`
 	Tags           types.List   `tfsdk:"tags"`
+	Assignments    types.List   `tfsdk:"assignments"`
+}
+
+// objectTagAssignmentModel is one entry of the assignments list: the tag name,
+// the assignment value (null when the tag is attached without a value) and
+// whether the association is inherited from an ancestor.
+type objectTagAssignmentModel struct {
+	Name      types.String `tfsdk:"name"`
+	Value     types.String `tfsdk:"value"`
+	Inherited types.Bool   `tfsdk:"inherited"`
+}
+
+// ObjectTagAssignmentAttrTypes is the object type of an assignments entry.
+var ObjectTagAssignmentAttrTypes = map[string]attr.Type{
+	"name":      types.StringType,
+	"value":     types.StringType,
+	"inherited": types.BoolType,
 }
 
 func (d *ObjectTagsDataSource) Metadata(_ context.Context, _ datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -67,7 +86,28 @@ func (d *ObjectTagsDataSource) Schema(_ context.Context, _ datasource.SchemaRequ
 			"tags": schema.ListAttribute{
 				Computed:    true,
 				ElementType: types.StringType,
-				Description: "The names of the tags attached to the object, including inherited tags.",
+				Description: "The names of the tags attached to the object, including inherited tags. Names only: use assignments for the assignment values.",
+			},
+			"assignments": schema.ListNestedAttribute{
+				Computed: true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"name": schema.StringAttribute{
+							Computed:    true,
+							Description: "The tag name.",
+						},
+						"value": schema.StringAttribute{
+							Computed:    true,
+							Description: "The assignment value reported for this tag, or null when the tag is attached without a value.",
+						},
+						"inherited": schema.BoolAttribute{
+							Computed:    true,
+							Description: "Whether the association is inherited from an ancestor of the metadata object. An inherited entry reports the value the ancestor assigned. Null when the server does not report it.",
+						},
+					},
+				},
+				Description: "One entry per attached tag, with the assignment value the server reports. A tag assigned several values yields one entry per value. " +
+					"The value is null for every tag on Gravitino versions before 2.0.0, which have no tag values; tags stays the names-only view on every supported server.",
 			},
 		},
 	}
@@ -103,8 +143,28 @@ func (d *ObjectTagsDataSource) Read(ctx context.Context, req datasource.ReadRequ
 	}
 
 	names := make([]string, 0, len(result.Tags))
+	assignments := make([]attr.Value, 0, len(result.Tags))
 	for _, tag := range result.Tags {
 		names = append(names, tag.Name)
+
+		inherited := types.BoolNull()
+		if tag.Inherited != nil {
+			inherited = types.BoolValue(*tag.Inherited)
+		}
+
+		if len(tag.AssignmentValues) == 0 {
+			assignments = append(assignments, objectTagAssignmentValue(ctx, &resp.Diagnostics, tag.Name, types.StringNull(), inherited))
+			if resp.Diagnostics.HasError() {
+				return
+			}
+			continue
+		}
+		for _, value := range tag.AssignmentValues {
+			assignments = append(assignments, objectTagAssignmentValue(ctx, &resp.Diagnostics, tag.Name, types.StringValue(value), inherited))
+			if resp.Diagnostics.HasError() {
+				return
+			}
+		}
 	}
 
 	tags, listDiags := tfutil.StringsToList(names)
@@ -114,5 +174,22 @@ func (d *ObjectTagsDataSource) Read(ctx context.Context, req datasource.ReadRequ
 	}
 	config.Tags = tags
 
+	assignmentsList, assignmentDiags := types.ListValue(types.ObjectType{AttrTypes: ObjectTagAssignmentAttrTypes}, assignments)
+	resp.Diagnostics.Append(assignmentDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	config.Assignments = assignmentsList
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, config)...)
+}
+
+func objectTagAssignmentValue(ctx context.Context, diags *diag.Diagnostics, name string, value types.String, inherited types.Bool) attr.Value {
+	object, objectDiags := types.ObjectValueFrom(ctx, ObjectTagAssignmentAttrTypes, objectTagAssignmentModel{
+		Name:      types.StringValue(name),
+		Value:     value,
+		Inherited: inherited,
+	})
+	diags.Append(objectDiags...)
+	return object
 }

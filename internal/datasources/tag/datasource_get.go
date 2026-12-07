@@ -26,12 +26,14 @@ func NewGetDataSource() datasource.DataSource {
 }
 
 type TagDataSourceModel struct {
-	Metalake   types.String `tfsdk:"metalake"`
-	Name       types.String `tfsdk:"name"`
-	Comment    types.String `tfsdk:"comment"`
-	Properties types.Map    `tfsdk:"properties"`
-	Audit      types.Object `tfsdk:"audit"`
-	Inherited  types.Bool   `tfsdk:"inherited"`
+	Metalake         types.String `tfsdk:"metalake"`
+	Name             types.String `tfsdk:"name"`
+	Comment          types.String `tfsdk:"comment"`
+	Properties       types.Map    `tfsdk:"properties"`
+	Audit            types.Object `tfsdk:"audit"`
+	Inherited        types.Bool   `tfsdk:"inherited"`
+	AllowedValues    types.Set    `tfsdk:"allowed_values"`
+	AssignmentValues types.Set    `tfsdk:"assignment_values"`
 }
 
 func (d *TagDataSource) Metadata(_ context.Context, _ datasource.MetadataRequest, resp *datasource.MetadataResponse) {
@@ -66,6 +68,18 @@ func (d *TagDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, re
 			"inherited": schema.BoolAttribute{
 				Computed:    true,
 				Description: "Whether the tag is inherited from a parent metadata object. Null when the server does not report it.",
+			},
+			"allowed_values": schema.SetAttribute{
+				Computed:    true,
+				ElementType: types.StringType,
+				Description: "The values this tag may be assigned with. Null means any value is allowed, and an empty set means the tag can only be assigned without a value. " +
+					"Always null on Gravitino versions before 2.0.0.",
+			},
+			"assignment_values": schema.SetAttribute{
+				Computed:    true,
+				ElementType: types.StringType,
+				Description: "The values assigned to the tag in the current metadata object context, as reported by the server. Null when the server reports no assignment context. " +
+					"Always null on Gravitino versions before 2.0.0.",
 			},
 		},
 	}
@@ -129,4 +143,7 @@ func setDataSourceStateFromTag(ctx context.Context, diags *diag.Diagnostics, tag
 	} else {
 		model.Inherited = types.BoolNull()
 	}
+
+	model.AllowedValues = tagValuesToSet(tag.AllowedValues, diags)
+	model.AssignmentValues = tagValuesToSet(&tag.AssignmentValues, diags)
 }

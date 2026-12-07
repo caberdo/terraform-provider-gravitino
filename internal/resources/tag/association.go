@@ -13,6 +13,7 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -27,11 +28,17 @@ import (
 var _ resource.Resource = &TagAssociationResource{}
 var _ resource.ResourceWithImportState = &TagAssociationResource{}
 var _ resource.ResourceWithConfigure = &TagAssociationResource{}
+var _ resource.ResourceWithValidateConfig = &TagAssociationResource{}
 
 // TagAssociationResource attaches and detaches tags on one metadata object. The
 // Gravitino API has no DELETE for an association: adding and removing tags both
 // go through associateTags (POST with tagsToAdd / tagsToRemove), so destroy
 // sends one POST that removes every tag recorded in state.
+//
+// Gravitino 2.0.0 adds assignment values. They travel in the same endpoint with
+// the application/vnd.gravitino.v2+json media type and a {name, value} body, so
+// a name-only association keeps the exact v1 request shape on every supported
+// server and only a value-bearing one switches to v2.
 type TagAssociationResource struct {
 	providerbase.Resource
 }
@@ -40,12 +47,26 @@ func NewAssociation() resource.Resource {
 	return &TagAssociationResource{}
 }
 
+// TagAssignmentModel is one entry of the assignments set: a tag name and the
+// value it is assigned with. A tag without a value belongs in tags instead.
+type TagAssignmentModel struct {
+	Name  types.String `tfsdk:"name"`
+	Value types.String `tfsdk:"value"`
+}
+
+// TagAssignmentAttrTypes is the object type of an assignments entry.
+var TagAssignmentAttrTypes = map[string]attr.Type{
+	"name":  types.StringType,
+	"value": types.StringType,
+}
+
 type TagAssociationResourceModel struct {
 	ID             types.String `tfsdk:"id"`
 	Metalake       types.String `tfsdk:"metalake"`
 	ObjectType     types.String `tfsdk:"object_type"`
 	ObjectFullName types.String `tfsdk:"object_full_name"`
 	Tags           types.Set    `tfsdk:"tags"`
+	Assignments    types.Set    `tfsdk:"assignments"`
 }
 
 func (r *TagAssociationResource) Metadata(_ context.Context, _ resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -95,10 +116,57 @@ func (r *TagAssociationResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"tags": schema.SetAttribute{
 				Required:    true,
 				ElementType: types.StringType,
-				Description: "The names of the tags to attach directly to the object. Adding and removing entries is applied in place through associateTags. " +
-					"Set it to [] to detach every tag this resource manages while keeping the resource. Tags inherited from a parent object are not part of this set.",
+				Description: "The names of the tags to attach directly to the object without a value. Adding and removing entries is applied in place through associateTags. " +
+					"Set it to [] to detach every tag this resource manages while keeping the resource. Tags inherited from a parent object are not part of this set. " +
+					"A tag that needs an assignment value belongs in assignments, not here.",
+			},
+			"assignments": schema.SetNestedAttribute{
+				Optional: true,
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"name": schema.StringAttribute{
+							Required:    true,
+							Description: "The tag name. It may not also appear in tags.",
+						},
+						"value": schema.StringAttribute{
+							Required:    true,
+							Description: "The assignment value for this tag. It must be one of the tag's allowed_values, and at most 256 characters.",
+							Validators: []validator.String{
+								stringvalidator.LengthAtLeast(1),
+								stringvalidator.LengthAtMost(256),
+							},
+						},
+					},
+				},
+				Description: "The value-bearing tag assignments to attach directly to the object, each a name/value pair. " +
+					"A name may appear in assignments or in tags, not in both. Whenever at least one value is set, the resource sends the Gravitino v2 " +
+					"associateTags request (Content-Type application/vnd.gravitino.v2+json); a name-only association keeps the exact v1 request. " +
+					"Requires Gravitino >= 2.0.0 and is rejected on an older server with an explicit diagnostic.",
 			},
 		},
+	}
+}
+
+// ValidateConfig rejects a tag name that appears both in tags and in
+// assignments, which would make the payload ambiguous.
+func (r *TagAssociationResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config TagAssociationResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// A value the framework has not resolved yet is validated during apply.
+	if !setFullyKnown(config.Tags) || !setFullyKnown(config.Assignments) {
+		return
+	}
+
+	assignments := assignmentsFromSet(ctx, config.Assignments, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := validateTagAssignments(tfutil.SetToStrings(config.Tags), assignments); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("assignments"), "Invalid tag assignments", err.Error())
 	}
 }
 
@@ -122,14 +190,32 @@ func (r *TagAssociationResource) Create(ctx context.Context, req resource.Create
 	}
 
 	names := tfutil.SetToStrings(plan.Tags)
-	if len(names) > 0 {
+	assignments := assignmentsFromSet(ctx, plan.Assignments, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := validateTagAssignments(names, assignments); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("assignments"), "Invalid tag assignments", err.Error())
+		return
+	}
+
+	if len(assignments) > 0 {
+		if !r.checkTagValuesSupported(&resp.Diagnostics) {
+			return
+		}
+		request := &models.TagValuesAssociateRequest{TagsToAdd: tagValues(tagPairs(names, assignments))}
+		if _, err := r.Client.AssociateTagValues(ctx, metalake, objectType, objectFullName, request); err != nil {
+			resp.Diagnostics.Append(client.NewResourceError("associating tag values with", objectFullName, err)...)
+			return
+		}
+	} else if len(names) > 0 {
 		if _, err := r.Client.AssociateTags(ctx, metalake, objectType, objectFullName, &models.TagsAssociateRequest{TagsToAdd: names}); err != nil {
 			resp.Diagnostics.Append(client.NewResourceError("associating tags with", objectFullName, err)...)
 			return
 		}
 	}
 
-	resp.Diagnostics.Append(setTagAssociationState(&plan, metalake, names)...)
+	resp.Diagnostics.Append(setTagAssociationState(ctx, &plan, metalake, names, assignments)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -171,17 +257,25 @@ func (r *TagAssociationResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 
 	names := make([]string, 0, len(result.Tags))
+	var assignments []tagAssignment
 	for _, tag := range result.Tags {
 		// Inherited tags cannot be detached at this object; another object owns
 		// the association. Keeping them in state would make destroy try to
-		// remove them and produce a perpetual diff.
+		// remove them and produce a perpetual diff. Inherited values are
+		// reported by the gravitino_object_tags data source instead.
 		if tag.Inherited != nil && *tag.Inherited {
 			continue
 		}
-		names = append(names, tag.Name)
+		if len(tag.AssignmentValues) == 0 {
+			names = append(names, tag.Name)
+			continue
+		}
+		for _, value := range tag.AssignmentValues {
+			assignments = append(assignments, tagAssignment{Name: tag.Name, Value: value})
+		}
 	}
 
-	resp.Diagnostics.Append(setTagAssociationState(&state, metalake, names)...)
+	resp.Diagnostics.Append(setTagAssociationState(ctx, &state, metalake, names, assignments)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -213,19 +307,43 @@ func (r *TagAssociationResource) Update(ctx context.Context, req resource.Update
 		return
 	}
 
-	current := tfutil.SetToStrings(state.Tags)
-	desired := tfutil.SetToStrings(plan.Tags)
-	toAdd, toRemove := resourceutil.DiffAssociationNames(current, desired)
+	currentNames := tfutil.SetToStrings(state.Tags)
+	desiredNames := tfutil.SetToStrings(plan.Tags)
+	currentAssignments := assignmentsFromSet(ctx, state.Assignments, &resp.Diagnostics)
+	desiredAssignments := assignmentsFromSet(ctx, plan.Assignments, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if err := validateTagAssignments(desiredNames, desiredAssignments); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("assignments"), "Invalid tag assignments", err.Error())
+		return
+	}
 
-	if len(toAdd) > 0 || len(toRemove) > 0 {
-		assocReq := &models.TagsAssociateRequest{TagsToAdd: toAdd, TagsToRemove: toRemove}
-		if _, err := r.Client.AssociateTags(ctx, metalake, objectType, objectFullName, assocReq); err != nil {
-			resp.Diagnostics.Append(client.NewResourceError("updating tags of", objectFullName, err)...)
-			return
+	if len(currentAssignments) == 0 && len(desiredAssignments) == 0 {
+		// Name-only association: keep the exact v1 request shape and send the
+		// same single diff request as before tag values existed.
+		toAdd, toRemove := resourceutil.DiffAssociationNames(currentNames, desiredNames)
+		if len(toAdd) > 0 || len(toRemove) > 0 {
+			assocReq := &models.TagsAssociateRequest{TagsToAdd: toAdd, TagsToRemove: toRemove}
+			if _, err := r.Client.AssociateTags(ctx, metalake, objectType, objectFullName, assocReq); err != nil {
+				resp.Diagnostics.Append(client.NewResourceError("updating tags of", objectFullName, err)...)
+				return
+			}
+		}
+	} else {
+		toAdd, toRemove := diffTagPairs(tagPairs(currentNames, currentAssignments), tagPairs(desiredNames, desiredAssignments))
+		if len(toAdd) > 0 || len(toRemove) > 0 {
+			if !r.checkTagValuesSupported(&resp.Diagnostics) {
+				return
+			}
+			if err := r.applyTagValueDiff(ctx, metalake, objectType, objectFullName, toAdd, toRemove); err != nil {
+				resp.Diagnostics.Append(client.NewResourceError("updating tag values of", objectFullName, err)...)
+				return
+			}
 		}
 	}
 
-	resp.Diagnostics.Append(setTagAssociationState(&plan, metalake, desired)...)
+	resp.Diagnostics.Append(setTagAssociationState(ctx, &plan, metalake, desiredNames, desiredAssignments)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -253,14 +371,31 @@ func (r *TagAssociationResource) Delete(ctx context.Context, req resource.Delete
 	})
 
 	names := tfutil.SetToStrings(state.Tags)
-	if len(names) == 0 {
+	assignments := assignmentsFromSet(ctx, state.Assignments, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if len(names) == 0 && len(assignments) == 0 {
 		tflog.Debug(ctx, "Deleted tag association", map[string]interface{}{
 			"metalake": metalake, "object_type": objectType, "object_full_name": objectFullName,
 		})
 		return
 	}
 
-	if _, err := r.Client.AssociateTags(ctx, metalake, objectType, objectFullName, &models.TagsAssociateRequest{TagsToRemove: names}); err != nil {
+	var err error
+	if len(assignments) > 0 && r.Client.CheckMinimumVersion(2, 0, 0, "tag assignment values") == nil {
+		// Remove the exact name/value pairs, so a value-bearing assignment is
+		// detached rather than left behind.
+		request := &models.TagValuesAssociateRequest{TagsToRemove: tagValues(tagPairs(names, assignments))}
+		_, err = r.Client.AssociateTagValues(ctx, metalake, objectType, objectFullName, request)
+	} else {
+		// Name-only, or a server that cannot serve the v2 media type any more:
+		// removing by name detaches the whole relation either way.
+		names = append(names, assignmentNames(assignments)...)
+		_, err = r.Client.AssociateTags(ctx, metalake, objectType, objectFullName, &models.TagsAssociateRequest{TagsToRemove: names})
+	}
+	if err != nil {
 		if client.IsNotFoundError(err) {
 			// The object (or one of its tags) is already gone, so the
 			// association is gone with it.
@@ -300,6 +435,35 @@ func (r *TagAssociationResource) ImportState(ctx context.Context, req resource.I
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), resourceutil.AssociationID(metalake, objectType, objectFullName))...)
 }
 
+// applyTagValueDiff sends the value-aware diff. A tag whose value changed
+// appears on both sides; the server rejects one name added and removed in the
+// same request when the value presence differs, so removals go first in that
+// case. Without a name overlap the two halves travel in one request.
+func (r *TagAssociationResource) applyTagValueDiff(ctx context.Context, metalake, objectType, objectFullName string, toAdd, toRemove []tagAssignment) error {
+	if !tagAssignmentNamesOverlap(toAdd, toRemove) {
+		request := &models.TagValuesAssociateRequest{
+			TagsToAdd:    tagValues(toAdd),
+			TagsToRemove: tagValues(toRemove),
+		}
+		_, err := r.Client.AssociateTagValues(ctx, metalake, objectType, objectFullName, request)
+		return err
+	}
+
+	if len(toRemove) > 0 {
+		request := &models.TagValuesAssociateRequest{TagsToRemove: tagValues(toRemove)}
+		if _, err := r.Client.AssociateTagValues(ctx, metalake, objectType, objectFullName, request); err != nil {
+			return err
+		}
+	}
+	if len(toAdd) > 0 {
+		request := &models.TagValuesAssociateRequest{TagsToAdd: tagValues(toAdd)}
+		if _, err := r.Client.AssociateTagValues(ctx, metalake, objectType, objectFullName, request); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // checkObjectTypeSupported resolves the version-restricted VIEW object type
 // before any request is sent, so a 1.3.0 server answers with an explicit
 // "requires Gravitino >= 1.3.1" diagnostic instead of an opaque 400.
@@ -311,13 +475,202 @@ func (r *TagAssociationResource) checkObjectTypeSupported(ctx context.Context, o
 	return true
 }
 
-func setTagAssociationState(model *TagAssociationResourceModel, metalake string, names []string) diag.Diagnostics {
+// checkTagValuesSupported rejects a value-bearing association on a server that
+// predates the 2.0.0 tag-values API, naming the required version instead of
+// letting the endpoint answer with an opaque 404/415.
+func (r *TagAssociationResource) checkTagValuesSupported(diags *diag.Diagnostics) bool {
+	if err := r.Client.CheckMinimumVersion(2, 0, 0, "tag assignment values"); err != nil {
+		diags.AddAttributeError(path.Root("assignments"), "Unsupported assignments", err.Error())
+		return false
+	}
+	return true
+}
+
+// tagAssignment is one association in its wire-free form: the tag name plus the
+// value it is assigned with. An empty Value means "no value", which is what the
+// name-only tags attribute carries.
+type tagAssignment struct {
+	Name  string
+	Value string
+}
+
+func assignmentsFromSet(ctx context.Context, value types.Set, diags *diag.Diagnostics) []tagAssignment {
+	if value.IsNull() || value.IsUnknown() {
+		return nil
+	}
+
+	var entries []TagAssignmentModel
+	diags.Append(value.ElementsAs(ctx, &entries, false)...)
+	if diags.HasError() {
+		return nil
+	}
+
+	assignments := make([]tagAssignment, 0, len(entries))
+	for _, entry := range entries {
+		assignments = append(assignments, tagAssignment{Name: entry.Name.ValueString(), Value: entry.Value.ValueString()})
+	}
+	return assignments
+}
+
+// tagPairs merges the two attributes into the (name, value) pairs the
+// association is keyed by.
+func tagPairs(names []string, assignments []tagAssignment) []tagAssignment {
+	pairs := make([]tagAssignment, 0, len(names)+len(assignments))
+	for _, name := range names {
+		pairs = append(pairs, tagAssignment{Name: name})
+	}
+	return append(pairs, assignments...)
+}
+
+func assignmentNames(assignments []tagAssignment) []string {
+	names := make([]string, 0, len(assignments))
+	for _, assignment := range assignments {
+		names = append(names, assignment.Name)
+	}
+	return names
+}
+
+// diffTagPairs returns the entries to add and to remove when moving from
+// current to desired, matching on the name and the value together so a changed
+// value is a removal plus an addition.
+func diffTagPairs(current, desired []tagAssignment) (toAdd, toRemove []tagAssignment) {
+	currentSet := make(map[tagAssignment]struct{}, len(current))
+	for _, pair := range current {
+		currentSet[pair] = struct{}{}
+	}
+
+	desiredSet := make(map[tagAssignment]struct{}, len(desired))
+	for _, pair := range desired {
+		desiredSet[pair] = struct{}{}
+		if _, ok := currentSet[pair]; !ok {
+			toAdd = append(toAdd, pair)
+		}
+	}
+
+	for _, pair := range current {
+		if _, ok := desiredSet[pair]; !ok {
+			toRemove = append(toRemove, pair)
+		}
+	}
+
+	return toAdd, toRemove
+}
+
+// tagValues renders pairs as the TagValue entries of the v2 request; a pair
+// without a value omits the value field, exactly as the spec's example does.
+func tagValues(pairs []tagAssignment) []models.TagValue {
+	if len(pairs) == 0 {
+		return nil
+	}
+	values := make([]models.TagValue, 0, len(pairs))
+	for _, pair := range pairs {
+		value := pair.Value
+		var valuePtr *string
+		if value != "" {
+			valuePtr = &value
+		}
+		values = append(values, models.TagValue{Name: pair.Name, Value: valuePtr})
+	}
+	return values
+}
+
+func tagAssignmentNamesOverlap(left, right []tagAssignment) bool {
+	names := make(map[string]struct{}, len(left))
+	for _, pair := range left {
+		names[pair.Name] = struct{}{}
+	}
+	for _, pair := range right {
+		if _, ok := names[pair.Name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// validateTagAssignments keeps the two attributes disjoint and each assignment
+// value non-empty, so the payload is never ambiguous.
+func validateTagAssignments(names []string, assignments []tagAssignment) error {
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		seen[name] = struct{}{}
+	}
+
+	for _, assignment := range assignments {
+		if assignment.Value == "" {
+			return fmt.Errorf("assignment for tag %q has an empty value; put a tag without a value in the tags attribute instead", assignment.Name)
+		}
+		if _, ok := seen[assignment.Name]; ok {
+			return fmt.Errorf("tag %q appears in both tags and assignments; use exactly one of them", assignment.Name)
+		}
+		seen[assignment.Name] = struct{}{}
+	}
+	return nil
+}
+
+func setFullyKnown(value types.Set) bool {
+	if value.IsUnknown() {
+		return false
+	}
+	if value.IsNull() {
+		return true
+	}
+	for _, element := range value.Elements() {
+		if element.IsUnknown() {
+			return false
+		}
+		if object, ok := element.(types.Object); ok {
+			for _, attribute := range object.Attributes() {
+				if attribute.IsUnknown() {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func setTagAssociationState(ctx context.Context, model *TagAssociationResourceModel, metalake string, names []string, assignments []tagAssignment) diag.Diagnostics {
 	model.Metalake = types.StringValue(metalake)
 	model.ID = types.StringValue(resourceutil.AssociationID(metalake, model.ObjectType.ValueString(), model.ObjectFullName.ValueString()))
 
-	tags, diags := tfutil.StringsToSet(names)
+	var diags diag.Diagnostics
+
+	tags, tagDiags := tfutil.StringsToSet(names)
+	diags.Append(tagDiags...)
 	if !diags.HasError() {
 		model.Tags = tags
 	}
+
+	previous := model.Assignments
+	assignmentsSet, assignmentDiags := tagAssignmentsToSet(ctx, assignments, previous)
+	diags.Append(assignmentDiags...)
+	if !diags.HasError() {
+		model.Assignments = assignmentsSet
+	}
+
 	return diags
+}
+
+// tagAssignmentsToSet maps the server assignments onto a Terraform set. The
+// previous value decides between null and [] when there is nothing to report, so
+// an omitted attribute stays null and an explicitly empty one stays empty
+// instead of producing a diff after every apply.
+func tagAssignmentsToSet(ctx context.Context, assignments []tagAssignment, previous types.Set) (types.Set, diag.Diagnostics) {
+	objectType := types.ObjectType{AttrTypes: TagAssignmentAttrTypes}
+
+	if len(assignments) == 0 {
+		if previous.IsNull() || previous.IsUnknown() {
+			return types.SetNull(objectType), nil
+		}
+		return types.SetValue(objectType, []attr.Value{})
+	}
+
+	entries := make([]TagAssignmentModel, 0, len(assignments))
+	for _, assignment := range assignments {
+		entries = append(entries, TagAssignmentModel{
+			Name:  types.StringValue(assignment.Name),
+			Value: types.StringValue(assignment.Value),
+		})
+	}
+	return types.SetValueFrom(ctx, objectType, entries)
 }

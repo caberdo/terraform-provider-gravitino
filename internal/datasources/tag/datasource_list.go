@@ -7,6 +7,7 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models"
 	"github.com/gravitino/terraform-provider-gravitino/internal/providerbase"
+	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -32,19 +33,23 @@ type TagsDataSourceModel struct {
 }
 
 type tagItemModel struct {
-	Name       types.String `tfsdk:"name"`
-	Comment    types.String `tfsdk:"comment"`
-	Properties types.Map    `tfsdk:"properties"`
-	Audit      types.Object `tfsdk:"audit"`
-	Inherited  types.Bool   `tfsdk:"inherited"`
+	Name             types.String `tfsdk:"name"`
+	Comment          types.String `tfsdk:"comment"`
+	Properties       types.Map    `tfsdk:"properties"`
+	Audit            types.Object `tfsdk:"audit"`
+	Inherited        types.Bool   `tfsdk:"inherited"`
+	AllowedValues    types.Set    `tfsdk:"allowed_values"`
+	AssignmentValues types.Set    `tfsdk:"assignment_values"`
 }
 
 var TagItemAttrTypes = map[string]attr.Type{
-	"name":       types.StringType,
-	"comment":    types.StringType,
-	"properties": types.MapType{ElemType: types.StringType},
-	"audit":      types.ObjectType{AttrTypes: AuditAttrTypes},
-	"inherited":  types.BoolType,
+	"name":              types.StringType,
+	"comment":           types.StringType,
+	"properties":        types.MapType{ElemType: types.StringType},
+	"audit":             types.ObjectType{AttrTypes: AuditAttrTypes},
+	"inherited":         types.BoolType,
+	"allowed_values":    types.SetType{ElemType: types.StringType},
+	"assignment_values": types.SetType{ElemType: types.StringType},
 }
 
 var AuditAttrTypes = models.AuditAttrTypes
@@ -85,6 +90,18 @@ func (d *TagsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 						"inherited": schema.BoolAttribute{
 							Computed:    true,
 							Description: "Whether the tag is inherited from a parent metadata object. Null when the server does not report it.",
+						},
+						"allowed_values": schema.SetAttribute{
+							Computed:    true,
+							ElementType: types.StringType,
+							Description: "The values this tag may be assigned with. Null means any value is allowed, and an empty set means the tag can only be assigned without a value. " +
+								"Always null on Gravitino versions before 2.0.0.",
+						},
+						"assignment_values": schema.SetAttribute{
+							Computed:    true,
+							ElementType: types.StringType,
+							Description: "The values assigned to the tag in the current metadata object context, as reported by the server. Null when the server reports no assignment context. " +
+								"Always null on Gravitino versions before 2.0.0.",
 						},
 					},
 				},
@@ -175,7 +192,26 @@ func tagToItemModel(ctx context.Context, t *models.Tag, diags *diag.Diagnostics)
 		item.Inherited = types.BoolNull()
 	}
 
+	item.AllowedValues = tagValuesToSet(t.AllowedValues, diags)
+	item.AssignmentValues = tagValuesToSet(&t.AssignmentValues, diags)
+
 	return item
+}
+
+// tagValuesToSet maps a nullable server array onto a Terraform set, keeping the
+// null/empty distinction the API documents: null means "any value allowed" (or
+// "no assignment context"), an empty array means "no allowed value" (or
+// "assigned without a value").
+func tagValuesToSet(values *[]string, diags *diag.Diagnostics) types.Set {
+	if values == nil || *values == nil {
+		return types.SetNull(types.StringType)
+	}
+	set, d := tfutil.StringsToSet(*values)
+	diags.Append(d...)
+	if diags.HasError() {
+		return types.SetNull(types.StringType)
+	}
+	return set
 }
 
 // commentToValue maps an absent/empty server comment to null so the data source
