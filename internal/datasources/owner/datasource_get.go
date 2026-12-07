@@ -3,6 +3,7 @@ package owner
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models"
@@ -11,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
@@ -47,14 +49,14 @@ func (d *OwnerDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 			},
 			"object_type": schema.StringAttribute{
 				Required:    true,
-				Description: "The metadata object type. One of: METALAKE, CATALOG, SCHEMA, TABLE, FILESET, TOPIC, ROLE (upper case singular, as required by the API path).",
+				Description: fmt.Sprintf("The metadata object type. One of: %s (upper case singular, as required by the API path). DOMAIN, GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE require Gravitino >= 2.0.0 and are rejected on an older server with an explicit diagnostic.", strings.Join(models.OwnerObjectTypes, ", ")),
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.OwnerObjectTypes...),
 				},
 			},
 			"object_full_name": schema.StringAttribute{
 				Required:    true,
-				Description: "The name of the metadata object, relative to the metalake (the API rejects a metalake prefix with HTTP 400 IllegalNamespaceException): METALAKE = the metalake name, CATALOG = the catalog name, SCHEMA = 'catalog.schema', TABLE = 'catalog.schema.table', and likewise for FILESET, TOPIC and ROLE.",
+				Description: "The name of the metadata object, relative to the metalake (the API rejects a metalake prefix with HTTP 400 IllegalNamespaceException): METALAKE = the metalake name, CATALOG = the catalog name, SCHEMA = 'catalog.schema', TABLE = 'catalog.schema.table', and likewise for FILESET and TOPIC. DOMAIN, GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE use their literal name as one path segment; a glossary term name may itself contain dots.",
 			},
 			"owner_name": schema.StringAttribute{
 				Computed:    true,
@@ -72,6 +74,11 @@ func (d *OwnerDataSource) Read(ctx context.Context, req datasource.ReadRequest, 
 	var config OwnerDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if err := d.Client.CheckMetadataObjectTypeSupported(ctx, config.ObjectType.ValueString()); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("object_type"), "Unsupported object_type value", err.Error())
 		return
 	}
 

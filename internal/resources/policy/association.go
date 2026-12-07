@@ -76,7 +76,7 @@ func (r *PolicyAssociationResource) Schema(_ context.Context, _ resource.SchemaR
 			},
 			"object_type": schema.StringAttribute{
 				Required: true,
-				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and are rejected on an older server with an explicit diagnostic. "+
+				Description: fmt.Sprintf("The metadata object type. One of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic. "+
 					"Columns cannot carry a policy.", strings.Join(models.PolicyObjectTypes, ", ")),
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.PolicyObjectTypes...),
@@ -355,9 +355,10 @@ func (r *PolicyAssociationResource) checkServerVersion(ctx context.Context, diag
 	return true
 }
 
-// checkObjectTypeSupported resolves the version-restricted VIEW and FUNCTION
-// object types before any request is sent, so a 1.3.0 server answers with an
-// explicit "requires Gravitino >= 1.3.1" diagnostic instead of an opaque 400.
+// checkObjectTypeSupported resolves the version-restricted object types (VIEW
+// and FUNCTION from 1.3.1, SEMANTIC_MODEL and ONTOLOGY from 2.0.0) before any
+// request is sent, so an older server answers with an explicit "requires
+// Gravitino >= x.y.z" diagnostic instead of an opaque 400.
 func (r *PolicyAssociationResource) checkObjectTypeSupported(ctx context.Context, objectType string, diags *diag.Diagnostics) bool {
 	if err := r.Client.CheckMetadataObjectTypeSupported(ctx, objectType); err != nil {
 		diags.AddAttributeError(path.Root("object_type"), "Unsupported object_type value", err.Error())

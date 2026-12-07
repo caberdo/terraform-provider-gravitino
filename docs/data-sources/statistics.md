@@ -26,7 +26,7 @@ data "gravitino_statistics" "example" {
 
 - `metalake` (String) The metalake name.
 - `resource` (String) The resource name.
-- `resource_type` (String) The metadata object type (METALAKE, CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, ROLE). Gravitino 1.3.x only implements statistics for TABLE; every other type answers 400. VIEW and FUNCTION require Gravitino 1.3.1 or newer.
+- `resource_type` (String) The metadata object type (METALAKE, CATALOG, SCHEMA, TABLE, VIEW, SEMANTIC_MODEL, ONTOLOGY, COLUMN, FILESET, TOPIC, MODEL, FUNCTION, ROLE). Gravitino only implements statistics for TABLE; every other implemented type answers 400. VIEW and FUNCTION require Gravitino 1.3.1 or newer and SEMANTIC_MODEL and ONTOLOGY require Gravitino 2.0.0 or newer.
 
 ### Read-Only
 

@@ -7,10 +7,10 @@ import (
 
 // PolicyObjectTypes are the object types of CustomPolicyContent's
 // `supportedObjectTypes` (policies.yaml), which are also the object types that
-// can carry a policy. VIEW and FUNCTION are added by Gravitino 1.3.1; the
-// policy resource and the policy association reject them client-side on older
-// servers.
-var PolicyObjectTypes = []string{"CATALOG", "SCHEMA", "TABLE", "FILESET", "TOPIC", "MODEL", "VIEW", "FUNCTION"}
+// can carry a policy, in the v2.0.0 order. VIEW and FUNCTION are added by
+// Gravitino 1.3.1 and SEMANTIC_MODEL and ONTOLOGY by 2.0.0; the policy resource
+// and the policy association reject them client-side on older servers.
+var PolicyObjectTypes = []string{"CATALOG", "SCHEMA", "TABLE", "FILESET", "TOPIC", "MODEL", "SEMANTIC_MODEL", "ONTOLOGY", "VIEW", "FUNCTION"}
 
 // NormalizePolicyObjectTypes maps the object types as returned by the API
 // (measured on Gravitino 1.3.0: lower-cased, e.g. "catalog") back to the

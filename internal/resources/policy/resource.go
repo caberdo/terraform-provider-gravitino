@@ -114,7 +114,7 @@ func (r *PolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"supported_object_types": schema.SetAttribute{
 				Required:    true,
 				ElementType: types.StringType,
-				Description: fmt.Sprintf("The object types this policy supports. One or more of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and are rejected at create/update time on older servers. Updated in-place through the API's updateContent request.", strings.Join(models.PolicyObjectTypes, ", ")),
+				Description: fmt.Sprintf("The object types this policy supports. One or more of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected at create/update time on older servers. Updated in-place through the API's updateContent request.", strings.Join(models.PolicyObjectTypes, ", ")),
 				Validators: []validator.Set{
 					setvalidator.SizeAtLeast(1),
 					setvalidator.ValueStringsAre(
@@ -346,7 +346,8 @@ func policyContentFromTF(model PolicyResourceModel) *models.PolicyContent {
 }
 
 // checkObjectTypesSupported rejects supportedObjectTypes values that the
-// configured Gravitino server cannot store, so a 1.3.0 server produces a clear
+// configured Gravitino server cannot store (VIEW/FUNCTION before 1.3.1,
+// SEMANTIC_MODEL/ONTOLOGY before 2.0.0), so an older server produces a clear
 // diagnostic instead of an opaque API 400. The client verifies the server
 // version (GET /api/version) only when a version-restricted value is present.
 // Reports whether the values may be sent.

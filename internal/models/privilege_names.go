@@ -83,6 +83,16 @@ const (
 	ObjectTypeTag         = "TAG"
 	ObjectTypePolicy      = "POLICY"
 	ObjectTypeJobTemplate = "JOB_TEMPLATE"
+
+	// Object types added to the shared metadataObjectType enums by Gravitino
+	// 2.0.0. They are not part of AllObjectTypes (the roles/securable-objects
+	// enum, tracked separately) but are listed by the tag, policy, statistics,
+	// credentials and owner surfaces.
+	ObjectTypeSemanticModel        = "SEMANTIC_MODEL"
+	ObjectTypeOntology             = "ONTOLOGY"
+	ObjectTypeDomain               = "DOMAIN"
+	ObjectTypeGlossaryTerm         = "GLOSSARY_TERM"
+	ObjectTypeKnowledgeBaseArticle = "KNOWLEDGE_BASE_ARTICLE"
 )
 
 // AllObjectTypes holds the metadata object types accepted in the
@@ -134,8 +144,15 @@ const (
 	OwnerTypeGroup = "GROUP"
 )
 
+// OwnerObjectTypes is the `metadataObjectType` enum of owners.yaml in the
+// v2.0.0 order. DOMAIN, GLOSSARY_TERM and KNOWLEDGE_BASE_ARTICLE were added by
+// Gravitino 2.0.0; see ObjectTypeRequiresGravitino200, which the owner resource
+// and data source use to reject them against an older server.
 var OwnerObjectTypes = []string{
 	ObjectTypeMetalake,
+	ObjectTypeDomain,
+	ObjectTypeGlossaryTerm,
+	ObjectTypeKnowledgeBaseArticle,
 	ObjectTypeCatalog,
 	ObjectTypeSchema,
 	ObjectTypeTable,
@@ -145,15 +162,18 @@ var OwnerObjectTypes = []string{
 }
 
 // StatisticsObjectTypes is the `metadataObjectType` enum of the statistics
-// endpoint. VIEW and FUNCTION were added by Gravitino 1.3.1 (the 1.3.0 enum
-// stops at ROLE); see ObjectTypeRequiresGravitino131, which the statistics data
-// source uses to reject them against an older server.
+// endpoint (openapi.yaml). VIEW and FUNCTION were added by Gravitino 1.3.1 (the
+// 1.3.0 enum stops at ROLE) and SEMANTIC_MODEL and ONTOLOGY by 2.0.0; see
+// ObjectTypeRequiresGravitino131 and ObjectTypeRequiresGravitino200, which the
+// statistics data source uses to reject them against an older server.
 var StatisticsObjectTypes = []string{
 	ObjectTypeMetalake,
 	ObjectTypeCatalog,
 	ObjectTypeSchema,
 	ObjectTypeTable,
 	ObjectTypeView,
+	ObjectTypeSemanticModel,
+	ObjectTypeOntology,
 	ObjectTypeColumn,
 	ObjectTypeFileset,
 	ObjectTypeTopic,

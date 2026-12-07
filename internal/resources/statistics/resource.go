@@ -82,8 +82,8 @@ func (r *StatisticsResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			},
 			"object_type": schema.StringAttribute{
 				Required: true,
-				Description: fmt.Sprintf("The metadata object type, one of: %s. Gravitino 1.3.x only implements statistics for TABLE and rejects every other type with 400. "+
-					"VIEW and FUNCTION require Gravitino >= 1.3.1 and are rejected on an older server with an explicit diagnostic. Changing this forces replacement.",
+				Description: fmt.Sprintf("The metadata object type, one of: %s. Gravitino only implements statistics for TABLE and rejects every other implemented type with 400. "+
+					"VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected on an older server with an explicit diagnostic. Changing this forces replacement.",
 					strings.Join(models.StatisticsObjectTypes, ", ")),
 				Validators: []validator.String{
 					stringvalidator.OneOf(models.StatisticsObjectTypes...),
@@ -379,8 +379,9 @@ func (r *StatisticsResource) currentStatistics(ctx context.Context, metalake, ob
 	return current, nil
 }
 
-// checkObjectType rejects the 1.3.1-only VIEW/FUNCTION object types on an older
-// server before any statistics request is sent.
+// checkObjectType rejects the version-restricted object types (VIEW/FUNCTION
+// from 1.3.1, SEMANTIC_MODEL/ONTOLOGY from 2.0.0) on an older server before any
+// statistics request is sent.
 func (r *StatisticsResource) checkObjectType(ctx context.Context, objectType string, diags *diag.Diagnostics) bool {
 	if err := r.Client.CheckMetadataObjectTypeSupported(ctx, objectType); err != nil {
 		diags.AddAttributeError(path.Root("object_type"), "Unsupported object_type value", err.Error())
