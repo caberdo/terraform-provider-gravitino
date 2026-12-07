@@ -1,9 +1,23 @@
 package resourceutil
 
+import "github.com/gravitino/terraform-provider-gravitino/internal/models"
+
 // AssociationID builds the compound id shared by the tag and policy
 // association resources: metalake.object_type.object_full_name.
 func AssociationID(metalake, objectType, objectFullName string) string {
 	return metalake + "." + objectType + "." + objectFullName
+}
+
+// TagPolicyAssociationID builds the compound id of a tag-policy association:
+// metalake.tag.policy.selectorType, plus .selectorValue for a TAG_VALUE
+// selector. The selector type is always present, so an import ID can never be
+// confused with the tag and policy association IDs.
+func TagPolicyAssociationID(metalake, tag, policy, selectorType, selectorValue string) string {
+	id := metalake + "." + tag + "." + policy + "." + selectorType
+	if selectorType == models.SelectorTypeTagValue && selectorValue != "" {
+		id += "." + selectorValue
+	}
+	return id
 }
 
 // DiffAssociationNames returns the entries to add and to remove when moving from
