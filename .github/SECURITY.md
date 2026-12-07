@@ -38,7 +38,8 @@ Include, as far as you can determine:
 
 - The provider version (and the release tag) you tested.
 - The Terraform CLI version and the operating system.
-- The Gravitino server version (`1.1.1`, `1.2.0`, `1.2.1`, `1.3.0` or `1.3.1` are supported).
+- The Gravitino server version (`1.1.1` through `2.0.0` are supported; CI acceptance-tests
+  `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`).
 - A description of the impact: credential exposure, privilege escalation,
   integrity loss, denial of service.
 - Reproduction steps, ideally a minimal Terraform configuration and the exact

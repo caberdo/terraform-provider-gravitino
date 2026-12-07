@@ -14,7 +14,7 @@ GRAVITINO_VERSION=1.1.1 make testacc-live               # against 1.1.1
 
 `GRAVITINO_VERSION` selects the `apache/gravitino` image tag in `docker-compose.yml` and is
 mirrored into `GRAVITINO_EXPECT_VERSION`, so the precheck asserts the version that was
-requested. Every supported version (`1.1.1`, `1.2.0`, `1.2.1`, `1.3.0`, `1.3.1`) must pass the
+requested. Every tested version (`1.1.1`, `1.2.1`, `1.3.0`, `1.3.1`, `2.0.0`) must pass the
 same suite; the CI acceptance job runs it as a matrix over the whole file.
 
 Apache published no final `apache/gravitino:1.2.1` image, only `1.2.1-rc1`/`1.2.1-rc2`. The rc2

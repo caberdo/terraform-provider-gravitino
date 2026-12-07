@@ -27,6 +27,34 @@ func (c *Client) CheckMinimumVersion(major, minor, patch int, feature string) er
 		feature, major, minor, patch, c.ServerVersion())
 }
 
+// CheckRemovedIn returns an error when the server reports major.minor.patch or
+// newer, the release that removed feature. It mirrors CheckMinimumVersion for
+// an upper bound: a resource or data source whose endpoint newer servers
+// dropped fails with an explicit diagnostic instead of the server's opaque
+// 405/404.
+//
+// The version detected at provider.Configure is reused, so the check normally
+// costs no request of its own. An unknown or unparsable version stays
+// permissive, matching CheckMinimumVersion: a blocked version endpoint never
+// denies a surface the server may still serve.
+//
+// replacement is appended to the diagnostic when it is not empty; use it to
+// name the supported alternative.
+func (c *Client) CheckRemovedIn(ctx context.Context, major, minor, patch int, feature, replacement string) error {
+	version, err := c.ResolveServerVersion(ctx)
+	if err != nil || !models.ValidServerVersion(version) {
+		return nil
+	}
+	if !models.ServerVersionAtLeast(version, major, minor, patch) {
+		return nil
+	}
+	if replacement != "" {
+		replacement = " " + replacement
+	}
+	return fmt.Errorf("%s is not available on Gravitino >= %d.%d.%d, which removed it; the server reports version %q.%s",
+		feature, major, minor, patch, version, replacement)
+}
+
 // CheckMetadataObjectTypeSupported returns an error when objectType is one of
 // the metadata object types that Gravitino 1.3.1 added to the shared
 // `metadataObjectType` path parameter (VIEW, FUNCTION, used by the statistics,

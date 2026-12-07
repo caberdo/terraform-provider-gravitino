@@ -170,6 +170,24 @@ func (rec *policyAssociationRecorder) count(method string) int {
 	return n
 }
 
+// onlyPath returns the single request with the given method and path, ignoring
+// the GET /api/version probes the version gates issue.
+func (rec *policyAssociationRecorder) onlyPath(t *testing.T, method, path string) policyAssociationRequest {
+	t.Helper()
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	var found []policyAssociationRequest
+	for _, req := range rec.requests {
+		if req.Method == method && req.Path == path {
+			found = append(found, req)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("expected exactly one %s %s request, got %d (%v)", method, path, len(found), rec.requests)
+	}
+	return found[0]
+}
+
 func (rec *policyAssociationRecorder) only(t *testing.T, method string) policyAssociationRequest {
 	t.Helper()
 	rec.mu.Lock()
@@ -422,7 +440,7 @@ func TestPolicyAssociationResource_Read_IgnoresInheritedPolicies(t *testing.T) {
 		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
 	}
 
-	get := rec.only(t, http.MethodGet)
+	get := rec.onlyPath(t, http.MethodGet, policyAssociationBasePath)
 	if get.RawQuery != "details=true" {
 		t.Errorf("query = %q, want details=true so inherited can be told apart", get.RawQuery)
 	}
@@ -568,6 +586,93 @@ func TestPolicyAssociationResource_Create_RejectsViewOn130Server(t *testing.T) {
 	}
 	if !diagnosticContains(resp.Diagnostics, "requires Gravitino 1.3.1") {
 		t.Errorf("diagnostics = %v, want the required version named", resp.Diagnostics)
+	}
+}
+
+func TestPolicyAssociationResource_Create_Rejects200Server(t *testing.T) {
+	rec := &policyAssociationRecorder{}
+	r := newPolicyAssociation(t, rec, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/version" {
+			io.WriteString(w, `{"code":0,"version":{"version":"2.0.0"}}`)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := policyAssociationSchema(t)
+	ctx := context.Background()
+	plan := policyAssociationModel(t, "TABLE", "sales.orders", "my_policy1")
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: policyAssociationValue(t, s, plan)}}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic on a 2.0.0 server")
+	}
+	if n := rec.count(http.MethodPost); n != 0 {
+		t.Errorf("the association endpoint must not be called, got %d POSTs", n)
+	}
+	if !diagnosticContains(resp.Diagnostics, "Gravitino >= 2.0.0") {
+		t.Errorf("diagnostics = %v, want the removing version named", resp.Diagnostics)
+	}
+	if !diagnosticContains(resp.Diagnostics, "gravitino_tag_association") {
+		t.Errorf("diagnostics = %v, want the tag-based alternative named", resp.Diagnostics)
+	}
+}
+
+// Destroying an association after the server was upgraded to 2.0.0 must drop
+// the state entry instead of failing on the removed endpoint, so terraform
+// destroy still works after the upgrade.
+func TestPolicyAssociationResource_Delete_SkipsRequestOn200Server(t *testing.T) {
+	rec := &policyAssociationRecorder{}
+	r := newPolicyAssociation(t, rec, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/version" {
+			io.WriteString(w, `{"code":0,"version":{"version":"2.0.0"}}`)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := policyAssociationSchema(t)
+	ctx := context.Background()
+	state := policyAssociationModel(t, "TABLE", "sales.orders", "my_policy1")
+
+	resp := &resource.DeleteResponse{State: tfsdk.State{Schema: s}}
+	r.Delete(ctx, resource.DeleteRequest{State: tfsdk.State{Schema: s, Raw: policyAssociationValue(t, s, state)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("delete on a 2.0.0 server must not fail: %v", resp.Diagnostics)
+	}
+	if n := rec.count(http.MethodPost); n != 0 {
+		t.Errorf("the removed association endpoint must not be called, got %d POSTs", n)
+	}
+}
+
+// A refresh on 2.0.0 must drop the entry from state instead of failing, so a
+// destroy that refreshes first still reaches Delete.
+func TestPolicyAssociationResource_Read_RemovesStateOn200Server(t *testing.T) {
+	rec := &policyAssociationRecorder{}
+	r := newPolicyAssociation(t, rec, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/version" {
+			io.WriteString(w, `{"code":0,"version":{"version":"2.0.0"}}`)
+			return
+		}
+		http.NotFound(w, req)
+	})
+
+	s := policyAssociationSchema(t)
+	ctx := context.Background()
+	state := policyAssociationModel(t, "TABLE", "sales.orders", "my_policy1")
+	raw := policyAssociationValue(t, s, state)
+
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s, Raw: raw}}
+	r.Read(ctx, resource.ReadRequest{State: tfsdk.State{Schema: s, Raw: raw}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read on a 2.0.0 server must not fail: %v", resp.Diagnostics)
+	}
+	if !resp.State.Raw.IsNull() {
+		t.Error("read on a 2.0.0 server must remove the resource from state")
+	}
+	if n := rec.count(http.MethodGet); n != 1 {
+		t.Errorf("only the version probe may be sent, got %d GET requests", n)
 	}
 }
 

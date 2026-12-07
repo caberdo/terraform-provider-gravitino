@@ -50,7 +50,8 @@ func (d *PolicyObjectsDataSource) Metadata(_ context.Context, _ datasource.Metad
 
 func (d *PolicyObjectsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Lists the metadata objects a policy is directly attached to. Objects that only inherit the policy are not included.",
+		Description: "Lists the metadata objects a policy is directly attached to. Objects that only inherit the policy are not included. " +
+			"Not available on Gravitino >= 2.0.0, which removed direct policy associations in favour of tag-based policy selection; use the policy's tags there.",
 		Attributes: map[string]schema.Attribute{
 			"metalake": schema.StringAttribute{
 				Required:    true,
@@ -88,6 +89,15 @@ func (d *PolicyObjectsDataSource) Read(ctx context.Context, req datasource.ReadR
 
 	metalake := config.Metalake.ValueString()
 	policy := config.Policy.ValueString()
+
+	// Gravitino 2.0.0 removed the endpoint that lists a policy's objects: the
+	// policy is selected through tags there, so fail with an explicit version
+	// diagnostic instead of the server's opaque 404.
+	if err := d.Client.CheckRemovedIn(ctx, 2, 0, 0, "the gravitino_policy_objects data source",
+		"Policies are selected through tags there: use the gravitino_tag_objects data source."); err != nil {
+		resp.Diagnostics.AddError("Direct policy associations are not available on Gravitino 2.0.0 or newer", err.Error())
+		return
+	}
 
 	result, err := d.Client.ListObjectsForPolicy(ctx, metalake, policy)
 	if err != nil {

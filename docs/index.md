@@ -87,47 +87,59 @@ FAQ.
 ## Requirements and compatibility
 
 - Terraform 1.0 or later is required (plugin protocol 6.0).
-- One provider build serves Apache Gravitino **v1.1.1**, **v1.2.0**, **v1.2.1**, **v1.3.0** and
-  **v1.3.1**. The provider asks the server for its version once, when it is configured
-  (`GET /api/version`); CI runs the acceptance suite against every release, from
+- One provider build serves Apache Gravitino **v1.1.1** through **v2.0.0**. The provider asks the
+  server for its version once, when it is configured (`GET /api/version`); CI runs the acceptance
+  suite against `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`, from
   [`.github/gravitino-versions.txt`](https://github.com/caberdo/terraform-provider-gravitino/blob/main/.github/gravitino-versions.txt).
+  `1.2.0` is still accepted by the gates but falls outside the tested window.
 - The schema accepts the union of the supported versions and a runtime gate refuses a value or an
   endpoint an older server does not have with a diagnostic naming the required version
   (`Gravitino >= 1.2.0`, `>= 1.3.0` or `>= 1.3.1`) instead of the server's opaque `400`/`404`.
-  Restricted attributes say so in their schema description.
+  A surface that 2.0.0 removed fails the same way and names what replaced it. Restricted
+  attributes say so in their schema description.
 - Some resources need server-side configuration: `gravitino_role`, `gravitino_owner`,
   `gravitino_user` and `gravitino_group` require `gravitino.authorization.enable=true`;
   `gravitino_idp_user` and `gravitino_idp_group` require the built-in IDP plugin with the `basic`
   authenticator; jobs require a configured job executor; tables, views, functions, partitions and
   statistics require a lakehouse catalog (Hive or Iceberg).
 
-### Gravitino 1.1.1 to 1.3.1
+### Gravitino 1.1.1 to 2.0.0
 
-| Capability | 1.1.1 | 1.2.0 | 1.2.1 | 1.3.0 | 1.3.1 |
-|---|---|---|---|---|---|
-| `gravitino_function`, `gravitino_function`/`gravitino_functions` data sources | rejected | supported | supported | supported | supported |
-| `gravitino_view`, `gravitino_view`/`gravitino_views` data sources | rejected | rejected | rejected | supported | supported |
-| `gravitino_idp_user`, `gravitino_idp_group` and their data sources | rejected | rejected | rejected | supported when the IDP plugin is enabled | supported when the IDP plugin is enabled |
-| `gravitino_principal` data source | rejected | rejected | rejected | supported | supported (`service_admin`) |
-| `gravitino_health`, `gravitino_liveness`, `gravitino_readiness` data sources | rejected | rejected | rejected | supported | supported |
-| `gravitino_role` update of `securable_objects` | rejected (create/read/delete still work) | supported | supported | supported | supported |
-| `gravitino_owner.owner_type = GROUP` | rejected | rejected | rejected | supported | supported |
-| `gravitino_role` `FUNCTION` object type and the function privileges | rejected | rejected | rejected | supported | supported |
+| Capability | 1.1.1 | 1.2.0 | 1.2.1 | 1.3.0 | 1.3.1 | 2.0.0 |
+|---|---|---|---|---|---|---|
+| `gravitino_function`, `gravitino_function`/`gravitino_functions` data sources | rejected | supported | supported | supported | supported | supported |
+| `gravitino_view`, `gravitino_view`/`gravitino_views` data sources | rejected | rejected | rejected | supported | supported | supported |
+| `gravitino_idp_user`, `gravitino_idp_group` and their data sources | rejected | rejected | rejected | supported when the IDP plugin is enabled | supported when the IDP plugin is enabled | supported when the IDP plugin is enabled |
+| `gravitino_principal` data source | rejected | rejected | rejected | supported | supported (`service_admin`) | supported (`service_admin`) |
+| `gravitino_health`, `gravitino_liveness`, `gravitino_readiness` data sources | rejected | rejected | rejected | supported | supported | supported |
+| `gravitino_role` update of `securable_objects` | rejected (create/read/delete still work) | supported | supported | supported | supported | supported |
+| `gravitino_owner.owner_type = GROUP` | rejected | rejected | rejected | supported | supported | supported |
+| `gravitino_role` `FUNCTION` object type and the function privileges | rejected | rejected | rejected | supported | supported | supported |
 
 ### Gravitino 1.3.1 additions
 
-| Capability | 1.3.0 | 1.3.1 |
-|---|---|---|
-| `gravitino_policy.supported_object_types` (`VIEW`, `FUNCTION`) | rejected at create/update | accepted |
-| `gravitino_statistics` / `gravitino_credentials` `resource_type`, and `gravitino_tag_association` / `gravitino_policy_association` / `gravitino_object_tags` / `gravitino_object_policies` `object_type` (`VIEW`, and `FUNCTION` for policies) | rejected with an explicit diagnostic | accepted |
-| `gravitino_table` index `index_type` (`data_skipping_minmax`, `data_skipping_bloom_filter`, `data_skipping_set`) and index `properties` | rejected at create/update | accepted |
-| `gravitino_table` / `gravitino_view` column type `external` (`{"type":"external","catalogString":"..."}`) | rejected at create/update | accepted |
-| `gravitino_principal.service_admin` | always `false` | reported |
-| `gravitino_iceberg_rest_service` data source | endpoint does not exist | returns `uri`, or `null` when the service is unavailable |
-| `gravitino_catalog_connection_test` existing-catalog variant | endpoint does not exist | supported |
-| `gravitino_catalog_connection_test` proposed-configuration variant | supported | supported |
+| Capability | 1.3.0 | 1.3.1 | 2.0.0 |
+|---|---|---|---|
+| `gravitino_policy.supported_object_types` (`VIEW`, `FUNCTION`) | rejected at create/update | accepted | accepted, but no longer filters which objects the policy applies to |
+| `gravitino_statistics` / `gravitino_credentials` `resource_type`, and `gravitino_tag_association` / `gravitino_policy_association` / `gravitino_object_tags` / `gravitino_object_policies` `object_type` (`VIEW`, and `FUNCTION` for policies) | rejected with an explicit diagnostic | accepted | accepted for the tag, statistics and credentials surfaces; the policy-association surfaces are not available (see below) |
+| `gravitino_table` index `index_type` (`data_skipping_minmax`, `data_skipping_bloom_filter`, `data_skipping_set`) and index `properties` | rejected at create/update | accepted | accepted |
+| `gravitino_table` / `gravitino_view` column type `external` (`{"type":"external","catalogString":"..."}`) | rejected at create/update | accepted | accepted |
+| `gravitino_principal.service_admin` | always `false` | reported | reported |
+| `gravitino_iceberg_rest_service` data source | endpoint does not exist | returns `uri`, or `null` when the service is unavailable | returns `uri`, or `null` when the service is unavailable |
+| `gravitino_catalog_connection_test` existing-catalog variant | endpoint does not exist | supported | supported |
+| `gravitino_catalog_connection_test` proposed-configuration variant | supported | supported | supported |
 
-The `gravitino_secrets` data source needs Gravitino 1.4 or newer.
+### Gravitino 2.0.0 removals
+
+Gravitino 2.0.0 selects policies through tags, so the direct-association surfaces are removed:
+
+| Capability | 2.0.0 |
+|---|---|
+| `gravitino_policy_association` | rejected with an explicit diagnostic: use `gravitino_tag_association` |
+| `gravitino_policy_objects` data source | rejected with an explicit diagnostic: use `gravitino_tag_objects` |
+
+The `gravitino_secrets` data source is supported from 2.0.0, which shipped the secrets API (the
+1.4 line never released).
 
 ## Verifying a release
 

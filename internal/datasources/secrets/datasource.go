@@ -38,8 +38,8 @@ func (d *SecretsDataSource) Metadata(_ context.Context, _ datasource.MetadataReq
 
 func (d *SecretsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Gets the resolved secrets for a metadata object. Requires Gravitino 1.4 or newer: the " +
-			"secrets API does not exist in 1.3.x, where this data source fails with a 404.",
+		Description: "Gets the resolved secrets for a metadata object. Requires Gravitino 2.0.0 or newer, " +
+			"which shipped the secrets API (the 1.4 line never released); on 1.3.x this data source fails with a 404.",
 		Attributes: map[string]schema.Attribute{
 			"metalake": schema.StringAttribute{
 				Required:    true,

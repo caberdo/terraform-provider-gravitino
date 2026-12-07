@@ -110,45 +110,57 @@ Resources are aligned against the Apache Gravitino **v1.3.0** OpenAPI specificat
 Always check that spec before adding or changing a field: field names, enum values and
 update request types are not guessable.
 
-### Gravitino 1.1.1–1.3.1
+### Gravitino 1.1.1–2.0.0
 
-A single provider build supports **v1.1.1, v1.2.0, v1.2.1, v1.3.0 and v1.3.1** servers. The
-schemas are the union of those releases and the runtime gates a value or an endpoint on the
-detected server version. The v1.3.0 OpenAPI document remains the reference for the shape of every
-resource that exists there; the older releases are checked against their own specs.
+A single provider build supports **v1.1.1 through v2.0.0** servers. The schemas are the union of
+those releases and the runtime gates a value or an endpoint on the detected server version. The
+v1.3.0 OpenAPI document remains the reference for the shape of every resource that exists there;
+the older releases are checked against their own specs and 2.0.0 against `branch-2.0`. CI
+acceptance-tests `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`; `1.2.0` is still accepted by the
+gates but falls outside the tested window.
 
-| Capability (Gravitino API) | Provider surface | 1.1.1 | 1.2.0 | 1.2.1 | 1.3.0 | 1.3.1 |
-|---|---|---|---|---|---|---|
-| Functions API (`functions.yaml`) | `gravitino_function`, `gravitino_function(s)` data sources | rejected: explicit diagnostic | supported | supported | supported | supported |
-| Views API (`views.yaml`) | `gravitino_view`, `gravitino_view(s)` data sources | rejected | rejected | rejected | supported | supported |
-| Built-in IdP API (`idp/`) | `gravitino_idp_user`, `gravitino_idp_group` and their data sources | rejected | rejected | rejected | supported when the extension is enabled | supported when the extension is enabled |
-| `GET /authn/me` (`authn.yaml`) | `gravitino_principal` | rejected | rejected | rejected | supported | supported (`serviceAdmin`) |
-| Health endpoints (`health.yaml`) | `gravitino_health`, `gravitino_liveness`, `gravitino_readiness` | rejected | rejected | rejected | supported | supported |
-| `PUT /permissions/roles/{role}` (`permissions.yaml`) | `gravitino_role` update of `securable_objects` | rejected; create/read/delete still work | supported | supported | supported | supported |
-| Group owners (`owners.yaml` server behaviour) | `gravitino_owner.owner_type = GROUP` | rejected | rejected | rejected | supported | supported |
-| Function authorization (`roles.yaml`) | `gravitino_role` `type = FUNCTION`, `REGISTER_FUNCTION`/`EXECUTE_FUNCTION`/`MODIFY_FUNCTION` | rejected | rejected | rejected | supported | supported |
+| Capability (Gravitino API) | Provider surface | 1.1.1 | 1.2.0 | 1.2.1 | 1.3.0 | 1.3.1 | 2.0.0 |
+|---|---|---|---|---|---|---|---|
+| Functions API (`functions.yaml`) | `gravitino_function`, `gravitino_function(s)` data sources | rejected: explicit diagnostic | supported | supported | supported | supported | supported |
+| Views API (`views.yaml`) | `gravitino_view`, `gravitino_view(s)` data sources | rejected | rejected | rejected | supported | supported | supported |
+| Built-in IdP API (`idp/`) | `gravitino_idp_user`, `gravitino_idp_group` and their data sources | rejected | rejected | rejected | supported when the extension is enabled | supported when the extension is enabled | supported when the extension is enabled |
+| `GET /authn/me` (`authn.yaml`) | `gravitino_principal` | rejected | rejected | rejected | supported | supported (`serviceAdmin`) | supported (`serviceAdmin`) |
+| Health endpoints (`health.yaml`) | `gravitino_health`, `gravitino_liveness`, `gravitino_readiness` | rejected | rejected | rejected | supported | supported | supported |
+| `PUT /permissions/roles/{role}` (`permissions.yaml`) | `gravitino_role` update of `securable_objects` | rejected; create/read/delete still work | supported | supported | supported | supported | supported |
+| Group owners (`owners.yaml` server behaviour) | `gravitino_owner.owner_type = GROUP` | rejected | rejected | rejected | supported | supported | supported |
+| Function authorization (`roles.yaml`) | `gravitino_role` `type = FUNCTION`, `REGISTER_FUNCTION`/`EXECUTE_FUNCTION`/`MODIFY_FUNCTION` | rejected | rejected | rejected | supported | supported | supported |
 
 ### Gravitino 1.3.0 vs 1.3.1
 
-Within that window, the 1.3.1 additions are the last distinct gate. Schema validators accept the
-union of every supported version; the runtime then gates 1.3.1-only values on the detected server
-version. Compare a spec such as
+Within that window, the 1.3.1 additions are the last distinct value gate. Schema validators accept
+the union of every supported version; the runtime then gates 1.3.1-only values on the detected
+server version. Compare a spec such as
 `https://github.com/apache/gravitino/compare/v1.3.0...v1.3.1` before adding a
 version-restricted field.
 
-| Capability (Gravitino API) | Provider surface | 1.3.0 | 1.3.1 |
-|---|---|---|---|
-| `PolicyContentBase.supportedObjectTypes` gains `VIEW`/`FUNCTION` (`policies.yaml`) | `gravitino_policy.supported_object_types`, `gravitino_policies` | rejected at create/update with an explicit diagnostic | accepted |
-| `metadataObjectType` gains `VIEW`/`FUNCTION` (`openapi.yaml`) | `gravitino_statistics.resource_type`, `gravitino_credentials.resource_type`, `gravitino_tag_association.object_type`, `gravitino_policy_association.object_type`, `gravitino_object_tags.object_type`, `gravitino_object_policies.object_type` | rejected with an explicit diagnostic | accepted |
-| `IndexSpec.properties` and the `data_skipping_*` `indexType` values (`indexes.yaml`) | `gravitino_table.index[].properties`, `index[].index_type` | rejected at create with an explicit diagnostic (an index change forces a replacement) | accepted |
-| `ExternalType` restored to `DataType.oneOf` (`datatype.yaml`) | column `type` of `gravitino_table`/`gravitino_view` as `{"type":"external","catalogString":"..."}` | rejected at create/update with an explicit diagnostic | accepted |
-| `AuthMeResponse.serviceAdmin` (`authn.yaml`) | `gravitino_principal.service_admin` | absent: always `false` | reported |
-| `GET /system/iceberg-rest` (`getIcebergRestServiceUri`, `system.yaml`) | `gravitino_iceberg_rest_service` | endpoint does not exist: explicit diagnostic | `uri` set, or `null` when the service is unavailable |
-| `POST /catalogs/{catalog}/testConnection` (`testExistingCatalogConnection`, `catalogs.yaml`) | existing-catalog variant of `gravitino_catalog_connection_test` | endpoint does not exist: explicit diagnostic | supported |
-| `POST /catalogs/testConnection` (`testConnection`, `catalogs.yaml`) | proposed-configuration variant of `gravitino_catalog_connection_test` | supported | supported |
+| Capability (Gravitino API) | Provider surface | 1.3.0 | 1.3.1 | 2.0.0 |
+|---|---|---|---|---|
+| `PolicyContentBase.supportedObjectTypes` gains `VIEW`/`FUNCTION` (`policies.yaml`) | `gravitino_policy.supported_object_types`, `gravitino_policies` | rejected at create/update with an explicit diagnostic | accepted | accepted, but it no longer filters which objects the policy applies to |
+| `metadataObjectType` gains `VIEW`/`FUNCTION` (`openapi.yaml`) | `gravitino_statistics.resource_type`, `gravitino_credentials.resource_type`, `gravitino_tag_association.object_type`, `gravitino_policy_association.object_type`, `gravitino_object_tags.object_type`, `gravitino_object_policies.object_type` | rejected with an explicit diagnostic | accepted | accepted for the tag, statistics and credentials surfaces; the policy-association surfaces are removed (see below) |
+| `IndexSpec.properties` and the `data_skipping_*` `indexType` values (`indexes.yaml`) | `gravitino_table.index[].properties`, `index[].index_type` | rejected at create with an explicit diagnostic (an index change forces a replacement) | accepted | accepted |
+| `ExternalType` restored to `DataType.oneOf` (`datatype.yaml`) | column `type` of `gravitino_table`/`gravitino_view` as `{"type":"external","catalogString":"..."}` | rejected at create/update with an explicit diagnostic | accepted | accepted |
+| `AuthMeResponse.serviceAdmin` (`authn.yaml`) | `gravitino_principal.service_admin` | absent: always `false` | reported | reported |
+| `GET /system/iceberg-rest` (`getIcebergRestServiceUri`, `system.yaml`) | `gravitino_iceberg_rest_service` | endpoint does not exist: explicit diagnostic | `uri` set, or `null` when the service is unavailable | `uri` set, or `null` when the service is unavailable |
+| `POST /catalogs/{catalog}/testConnection` (`testExistingCatalogConnection`, `catalogs.yaml`) | existing-catalog variant of `gravitino_catalog_connection_test` | endpoint does not exist: explicit diagnostic | supported | supported |
+| `POST /catalogs/testConnection` (`testConnection`, `catalogs.yaml`) | proposed-configuration variant of `gravitino_catalog_connection_test` | supported | supported | supported |
 
-The `gravitino_secrets` API only exists on `main` and is documented in its schema as requiring
-Gravitino 1.4 or newer.
+### Gravitino 2.0.0 removals
+
+Gravitino 2.0.0 selects policies through tags, so the direct-association surfaces are gone. The
+provider refuses them with an explicit diagnostic naming the replacement:
+
+| Capability (Gravitino API) | Provider surface | 2.0.0 |
+|---|---|---|
+| `POST /metalakes/{metalake}/objects/{type}/{fullName}/policies` (`policies.yaml`) | `gravitino_policy_association` | removed (405): rejected with an explicit diagnostic, `gravitino_tag_association` is the replacement; destroy drops the state entry without a request |
+| `GET /metalakes/{metalake}/policies/{policy}/objects` (`policies.yaml`) | `gravitino_policy_objects` data source | removed (404): rejected with an explicit diagnostic, `gravitino_tag_objects` is the replacement |
+
+The secrets API (`secrets.yaml`) shipped in 2.0.0 (the 1.4 line never released), so
+`gravitino_secrets` is supported from 2.0.0 and its schema says so.
 
 **Version detection.** The provider detects the server version once in
 `provider.Configure` (`client.DetectServerVersion`, best effort) and keeps it on the client.
@@ -156,7 +168,7 @@ Gravitino 1.4 or newer.
 probe failed, so a gate normally costs no request of its own; every comparison goes through
 `models.ServerVersionAtLeast` (an unparseable version counts as "too old"). A restricted value
 MUST fail with a diagnostic naming the required version, never with the server's opaque `400`.
-Five shapes are in use:
+Six shapes are in use:
 
 - `client.CheckMinimumVersion` is the permissive existence gate used by a resource or endpoint a
   later release introduced (functions at 1.2.0; views, IdP, health, the principal endpoint, group
@@ -164,6 +176,11 @@ Five shapes are in use:
   `client.AtLeast`, so an unknown version is treated as current and a blocked version endpoint
   does not remove a resource the server may serve.
 
+- `client.CheckRemovedIn` is the upper bound that complements `CheckMinimumVersion`: it rejects
+  the surfaces Gravitino 2.0.0 removed (`gravitino_policy_association`, the
+  `gravitino_policy_objects` data source) and names the replacement. It resolves the version with
+  `ResolveServerVersion` and stays permissive when the version is unknown, matching
+  `CheckMinimumVersion`.
 - `client.CheckMetadataObjectTypeSupported`, `client.CheckPolicyObjectTypesSupported` and
   `client.CheckIndexesSupported` fail closed: they short-circuit on the 1.3.1-only values
   (`models.ObjectTypeRequiresGravitino131`, `models.IndexTypeRequiresGravitino131`), so a value
@@ -194,7 +211,10 @@ server MUST carry the restriction in its schema description — `Requires Gravit
 functions API, `Requires Gravitino >= 1.3.0` for views, IdP, health, the principal endpoint and
 group owners, `Requires Gravitino >= 1.3.1` for rejected values/endpoints, and `Always false on
 Gravitino versions before 1.3.1` for fields the older server simply omits — and MUST fail with a
-diagnostic naming the required version, never an opaque server `400`.
+diagnostic naming the required version, never an opaque server `400`. A surface a newer release
+removed carries the removal in its schema description instead (for example `Not available on
+Gravitino >= 2.0.0, which removed direct policy associations`) and fails with
+`client.CheckRemovedIn`, naming the release and the replacement.
 
 ## Conventions
 
@@ -272,7 +292,7 @@ tflog.Debug(ctx, "Created catalog", map[string]interface{}{"metalake": m, "name"
 ### Commands
 - **Build**: `make build` (`go build ./...` for a compile check)
 - **Test (unit)**: `make test` (`go test -v -cover ./internal/...`)
-- **Test (acceptance)**: `make testacc` (`TF_ACC=1`), `make testacc-docker` (Gravitino 1.3.0 in Docker; `GRAVITINO_VERSION=<version>` for any supported release), `make testacc-matrix` (every version in `.github/gravitino-versions.txt`: 1.1.1, 1.2.0, 1.2.1, 1.3.0, 1.3.1)
+- **Test (acceptance)**: `make testacc` (`TF_ACC=1`), `make testacc-docker` (Gravitino 1.3.0 in Docker; `GRAVITINO_VERSION=<version>` for any supported release), `make testacc-matrix` (every version in `.github/gravitino-versions.txt`: 1.1.1, 1.2.1, 1.3.0, 1.3.1, 2.0.0)
 - **Live acceptance (real server via podman)**: `make testacc-live` / `make testacc-live-filter F=<TestLiveAcc...>`
 - **Coverage**: `make coverage`, `make coverage-merge`, `make coverage-gate` (fails when the merged profile is below `.github/coverage-baseline.txt`); see [Coverage](#coverage)
 - **Lint**: `golangci-lint run --config .github/golangci.yml ./...`
@@ -326,7 +346,7 @@ the acceptance container on the newest supported server (`GRAVITINO_VERSION` fro
 also runs `tfkit coverage readme --check` so the published block cannot drift. A scope named in the
 baseline that drops out of the profile, a missing, misspelled or stray `floor_*`, and an absent
 profile are configuration errors (exit 2), never a pass. On `main` the same gate runs again
-inside the newest (`1.3.1`) acceptance-matrix cell — `latest`, read from
+inside the newest (`2.0.0`) acceptance-matrix cell — `latest`, read from
 `.github/gravitino-versions.txt` — and the older cells are deliberately not gated because they skip
 the version-gated tests. Raise a floor in the same pull request that adds the tests and run
 `make coverage-readme`. The `test` job publishes the unit table in its job summary, the

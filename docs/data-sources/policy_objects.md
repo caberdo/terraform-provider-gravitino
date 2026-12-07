@@ -2,12 +2,12 @@
 page_title: "gravitino_policy_objects Data Source - terraform-provider-gravitino"
 subcategory: ""
 description: |-
-  Lists the metadata objects a policy is directly attached to. Objects that only inherit the policy are not included.
+  Lists the metadata objects a policy is directly attached to. Objects that only inherit the policy are not included. Not available on Gravitino >= 2.0.0, which removed direct policy associations in favour of tag-based policy selection; use the policy's tags there.
 ---
 
 # gravitino_policy_objects Data Source
 
-Lists the metadata objects a policy is directly attached to. Objects that only inherit the policy are not included.
+Lists the metadata objects a policy is directly attached to. Objects that only inherit the policy are not included. Not available on Gravitino >= 2.0.0, which removed direct policy associations in favour of tag-based policy selection; use the policy's tags there.
 
 ## Example Usage
 

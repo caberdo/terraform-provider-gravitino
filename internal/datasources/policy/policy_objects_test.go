@@ -107,6 +107,38 @@ func TestPolicyObjectsDataSource_Read_NotFound(t *testing.T) {
 	}
 }
 
+func TestPolicyObjectsDataSource_Read_Rejects200Server(t *testing.T) {
+	listCalls := 0
+	d := newPolicyObjectDataSource(t, ds.NewPolicyObjectsDataSource(), func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/api/version" {
+			fmt.Fprint(w, `{"code":0,"version":{"version":"2.0.0"}}`)
+			return
+		}
+		listCalls++
+		http.NotFound(w, req)
+	})
+
+	s := policyDataSourceSchema(t, d)
+	ctx := context.Background()
+	config := ds.PolicyObjectsDataSourceModel{
+		Metalake: types.StringValue("my_test_metalake"),
+		Policy:   types.StringValue("my_policy1"),
+		Objects:  types.ListNull(types.ObjectType{AttrTypes: ds.PolicyObjectItemAttrTypes}),
+	}
+
+	resp := &datasource.ReadResponse{State: tfsdk.State{Schema: s}}
+	d.Read(ctx, datasource.ReadRequest{Config: tfsdk.Config{Schema: s, Raw: resourcetest.TFValue(t, ctx, s, config)}}, resp)
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic on a 2.0.0 server")
+	}
+	if listCalls != 0 {
+		t.Errorf("the removed policy-objects endpoint must not be called, got %d requests", listCalls)
+	}
+	if detail := resp.Diagnostics.Errors()[0].Detail(); !strings.Contains(detail, "Gravitino >= 2.0.0") {
+		t.Errorf("detail = %q, want the removing version named", detail)
+	}
+}
+
 func TestPolicyObjectsDataSource_SetClient(t *testing.T) {
 	c, err := client.New("http://127.0.0.1:1", nil)
 	if err != nil {
