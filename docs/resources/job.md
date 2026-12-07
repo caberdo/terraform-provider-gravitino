@@ -51,7 +51,10 @@ terraform import gravitino_job.example my_metalake.job-1234567890
 
 ### Optional
 
+- `include_output` (Boolean) Whether to fetch the job's captured stdout/stderr output into state. The output is fetched live from the job executor on every read, so leave this false unless it is needed. It does not configure the run: changing it only changes what the next read captures. Requires Gravitino >= 2.0.0.
 - `job_conf` (Map of String) The job configuration passed to the job run.
+- `output_max_bytes` (Number) The maximum number of most recent output bytes to keep in state. Only valid when include_output is true, and only narrows the server's global cap. Requires Gravitino >= 2.0.0.
+- `output_max_lines` (Number) The maximum number of most recent output lines to keep in state. Only valid when include_output is true, and only narrows the server's global cap. Requires Gravitino >= 2.0.0.
 
 ### Read-Only
 
@@ -60,11 +63,45 @@ terraform import gravitino_job.example my_metalake.job-1234567890
 - `id` (String) Composite identifier in the format 'metalake.job_id'.
 - `job_id` (String) The server-generated unique identifier of the job run.
 - `queued_at` (String) The time the job was queued (RFC3339).
+- `runtime_job_template` (Object) The resolved job template that was actually submitted for execution, with placeholders replaced. Always null on Gravitino versions before 2.0.0, which do not report it. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedatt--runtime_job_template))
 - `started_at` (String) The time the job started (RFC3339).
 - `status` (String) The status of the job run. One of: queued, started, failed, succeeded, cancelling, canceled.
+- `stderr` (List of String) The captured standard error output of the job, as a list of lines. Only populated when include_output is true, null otherwise. Requires Gravitino >= 2.0.0.
+- `stdout` (List of String) The captured standard output of the job, as a list of lines. Only populated when include_output is true, null otherwise. Requires Gravitino >= 2.0.0.
 
 <a id="nestedatt--audit"></a>
 ### Nested Schema for `audit`
+
+Read-Only:
+
+- `create_time` (String)
+- `creator` (String)
+- `last_modified_time` (String)
+- `last_modifier` (String)
+
+
+<a id="nestedatt--runtime_job_template"></a>
+### Nested Schema for `runtime_job_template`
+
+Read-Only:
+
+- `archives` (List of String)
+- `arguments` (List of String)
+- `audit` (Object) (see [below for nested schema](#nestedobjatt--runtime_job_template--audit))
+- `class_name` (String)
+- `comment` (String)
+- `configs` (Map of String)
+- `custom_fields` (Map of String)
+- `environments` (Map of String)
+- `executable` (String)
+- `files` (List of String)
+- `jars` (List of String)
+- `job_type` (String)
+- `name` (String)
+- `scripts` (List of String)
+
+<a id="nestedobjatt--runtime_job_template--audit"></a>
+### Nested Schema for `runtime_job_template.audit`
 
 Read-Only:
 

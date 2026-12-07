@@ -2,17 +2,53 @@ package models
 
 import "time"
 
-// Job mirrors the Job object of the Gravitino v1.3.0 jobs API. A job is created
+// Job mirrors the Job object of the Gravitino jobs API. A job is created
 // by *running* a job template, so it is identified by a server-generated jobId
 // and named after the template it runs; there is no user-supplied job name.
+//
+// RuntimeJobTemplate, Stdout and Stderr were added in Gravitino 2.0.0:
+// runtimeJobTemplate is reported with every job object, while stdout and stderr
+// are only populated when the request asked for the output with
+// includeOutput=true (jobs.yaml at v2.0.0).
 type Job struct {
-	JobID           string     `json:"jobId,omitempty"`
-	JobTemplateName string     `json:"jobTemplateName,omitempty"`
-	Status          string     `json:"status,omitempty"`
-	QueuedAt        *time.Time `json:"queuedAt,omitempty"`
-	StartedAt       *time.Time `json:"startedAt,omitempty"`
-	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
-	Audit           *Audit     `json:"audit,omitempty"`
+	JobID              string       `json:"jobId,omitempty"`
+	JobTemplateName    string       `json:"jobTemplateName,omitempty"`
+	Status             string       `json:"status,omitempty"`
+	QueuedAt           *time.Time   `json:"queuedAt,omitempty"`
+	StartedAt          *time.Time   `json:"startedAt,omitempty"`
+	FinishedAt         *time.Time   `json:"finishedAt,omitempty"`
+	RuntimeJobTemplate *JobTemplate `json:"runtimeJobTemplate,omitempty"`
+	Stdout             []string     `json:"stdout,omitempty"`
+	Stderr             []string     `json:"stderr,omitempty"`
+	Audit              *Audit       `json:"audit,omitempty"`
+}
+
+// JobSortFields are the sortBy values jobs.yaml defines for the job run list,
+// in the exact spelling the API expects.
+var JobSortFields = []string{"queuedAt", "startedAt", "finishedAt"}
+
+// JobSortOrders are the sortOrder values jobs.yaml defines.
+var JobSortOrders = []string{"asc", "desc"}
+
+// JobListOptions carries the optional filters and sort of
+// GET /metalakes/{metalake}/jobs/runs. The zero value sends no query parameter
+// at all, which keeps the request identical to the pre-2.0.0 list call.
+type JobListOptions struct {
+	JobTemplateName string
+	QueuedAfter     string
+	StartedAfter    string
+	FinishedAfter   string
+	SortBy          string
+	SortOrder       string
+}
+
+// JobOutputOptions asks GET /metalakes/{metalake}/jobs/runs/{jobId} for the
+// captured stdout/stderr output. A nil *JobOutputOptions must be passed when the
+// caller does not want output, so no includeOutput parameter is sent: a
+// non-positive MaxLines or MaxBytes leaves that cap to the server.
+type JobOutputOptions struct {
+	MaxLines int64
+	MaxBytes int64
 }
 
 type JobResponse struct {

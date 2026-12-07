@@ -2,12 +2,12 @@
 page_title: "gravitino_job Data Source - terraform-provider-gravitino"
 subcategory: ""
 description: |-
-  Looks up a single job run by its server-generated job id.
+  Looks up a single job run by its server-generated job id. The captured stdout/stderr output is only fetched when include_output is true. Requires Gravitino >= 2.0.0 for include_output, output_max_lines, output_max_bytes, runtime_job_template, stdout and stderr.
 ---
 
 # gravitino_job Data Source
 
-Looks up a single job run by its server-generated job id.
+Looks up a single job run by its server-generated job id. The captured stdout/stderr output is only fetched when include_output is true. Requires Gravitino >= 2.0.0 for include_output, output_max_lines, output_max_bytes, runtime_job_template, stdout and stderr.
 
 ## Example Usage
 
@@ -15,6 +15,21 @@ Looks up a single job run by its server-generated job id.
 data "gravitino_job" "example" {
   metalake = "example_metalake"
   job_id   = "job-1234567890"
+}
+
+# The captured output is only fetched when include_output is true (requires
+# Gravitino >= 2.0.0); without it stdout and stderr stay null and no output
+# parameter is sent to the server.
+data "gravitino_job" "example_output" {
+  metalake         = "example_metalake"
+  job_id           = "job-1234567890"
+  include_output   = true
+  output_max_lines = 100
+}
+
+output "example_job_stdout" {
+  description = "The captured standard output of the job run."
+  value       = data.gravitino_job.example_output.stdout
 }
 ```
 
@@ -26,17 +41,57 @@ data "gravitino_job" "example" {
 - `job_id` (String) The unique identifier of the job run.
 - `metalake` (String) The metalake name.
 
+### Optional
+
+- `include_output` (Boolean) Whether to also fetch the job's captured stdout/stderr output. Output is fetched live from the job executor on every read, so leave this false unless the output is needed. When it is false or omitted, no output parameter is sent and stdout/stderr stay null. Requires Gravitino >= 2.0.0.
+- `output_max_bytes` (Number) The maximum number of most recent output bytes to return. Only valid when include_output is true, and only narrows the server's global cap. Requires Gravitino >= 2.0.0.
+- `output_max_lines` (Number) The maximum number of most recent output lines to return. Only valid when include_output is true, and only narrows the server's global cap. Requires Gravitino >= 2.0.0.
+
 ### Read-Only
 
 - `audit` (Object) Audit information for the job run. (see [below for nested schema](#nestedatt--audit))
 - `finished_at` (String) The time the job finished (RFC3339).
 - `job_template` (String) The name of the job template the job runs.
 - `queued_at` (String) The time the job was queued (RFC3339).
+- `runtime_job_template` (Object) The resolved job template that was actually submitted for execution, with placeholders replaced. Always null on Gravitino versions before 2.0.0, which do not report it. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedatt--runtime_job_template))
 - `started_at` (String) The time the job started (RFC3339).
 - `status` (String) The current status of the job run.
+- `stderr` (List of String) The captured standard error output of the job, as a list of lines. Only populated when include_output is true, null otherwise. Requires Gravitino >= 2.0.0.
+- `stdout` (List of String) The captured standard output of the job, as a list of lines. Only populated when include_output is true, null otherwise. Requires Gravitino >= 2.0.0.
 
 <a id="nestedatt--audit"></a>
 ### Nested Schema for `audit`
+
+Read-Only:
+
+- `create_time` (String)
+- `creator` (String)
+- `last_modified_time` (String)
+- `last_modifier` (String)
+
+
+<a id="nestedatt--runtime_job_template"></a>
+### Nested Schema for `runtime_job_template`
+
+Read-Only:
+
+- `archives` (List of String)
+- `arguments` (List of String)
+- `audit` (Object) (see [below for nested schema](#nestedobjatt--runtime_job_template--audit))
+- `class_name` (String)
+- `comment` (String)
+- `configs` (Map of String)
+- `custom_fields` (Map of String)
+- `environments` (Map of String)
+- `executable` (String)
+- `files` (List of String)
+- `jars` (List of String)
+- `job_type` (String)
+- `name` (String)
+- `scripts` (List of String)
+
+<a id="nestedobjatt--runtime_job_template--audit"></a>
+### Nested Schema for `runtime_job_template.audit`
 
 Read-Only:
 
