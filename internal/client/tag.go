@@ -49,11 +49,26 @@ func (c *Client) ListTagsForObject(ctx context.Context, metalake, metadataObject
 
 // AssociateTags associates and disassociates tags with a metadata object
 // (POST /metalakes/{metalake}/objects/{metadataObjectType}/{metadataObjectFullName}/tags).
-// The response contains the tag names associated with the object.
+// The response contains the tag names associated with the object. It sends the
+// v1 request shape (tag names only) with Content-Type application/json, which
+// every supported Gravitino server accepts.
 func (c *Client) AssociateTags(ctx context.Context, metalake, metadataObjectType, metadataObjectFullName string, req *models.TagsAssociateRequest) (*models.TagNameListResponse, error) {
 	path := objectPath(metalake, metadataObjectType, metadataObjectFullName) + "/tags"
 	var result models.TagNameListResponse
 	err := c.Post(ctx, path, req, &result)
+	return &result, err
+}
+
+// AssociateTagValues associates and disassociates value-bearing tag assignments
+// with a metadata object (POST .../tags with Content-Type
+// application/vnd.gravitino.v2+json). Gravitino dispatches on that media type,
+// which only exists from 2.0.0; the caller gates it with
+// CheckMinimumVersion. The v1 request shape stays available through
+// AssociateTags.
+func (c *Client) AssociateTagValues(ctx context.Context, metalake, metadataObjectType, metadataObjectFullName string, req *models.TagValuesAssociateRequest) (*models.TagNameListResponse, error) {
+	path := objectPath(metalake, metadataObjectType, metadataObjectFullName) + "/tags"
+	var result models.TagNameListResponse
+	err := c.postWithMediaType(ctx, path, tagValuesMediaType, req, &result)
 	return &result, err
 }
 
