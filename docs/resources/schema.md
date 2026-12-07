@@ -51,11 +51,31 @@ terraform import gravitino_schema.example my_metalake.my_catalog.my_schema
 
 - `comment` (String) A comment describing the schema. Changing it forces the schema to be recreated: the Gravitino schema update API only supports property updates, not comment updates.
 - `properties` (Map of String) Key-value properties for the schema. Adding, changing and removing entries is applied in place; no other schema attribute can be updated in place.
+- `secret_bindings` (Attributes Map) Secret bindings written through a registered secrets provider, keyed by property name. Each entry names the provider and carries the plaintext secret; Gravitino writes the secret through the provider and persists a URN as the property value. `plaintext` is write-only: it is sent on create and update, never returned by the API and never refreshed into state. Removing an entry removes the property with a removeProperty request. Must not overlap with `secret_references`. Requires Gravitino >= 2.0.0, which shipped the secrets API. (see [below for nested schema](#nestedatt--secret_bindings))
+- `secret_references` (Attributes Map) Secret references that point at an external locator, keyed by property name. Each entry names the provider and the provider-specific locator attributes; the server builds and persists a URN as the property value. Removing an entry removes the property with a removeProperty request. Must not overlap with `secret_bindings`. Requires Gravitino >= 2.0.0, which shipped the secrets API. (see [below for nested schema](#nestedatt--secret_references))
 
 ### Read-Only
 
 - `audit` (Object) Audit information for the schema. The server sets last_modifier and last_modified_time on every in-place update, so this attribute deliberately has no UseStateForUnknown plan modifier: an update writes the refreshed values to state. (see [below for nested schema](#nestedatt--audit))
 - `id` (String) The compound identifier in the format metalake.catalog.schema.
+
+<a id="nestedatt--secret_bindings"></a>
+### Nested Schema for `secret_bindings`
+
+Required:
+
+- `plaintext` (String, Sensitive) The plaintext secret to write through the provider. Write-only: the server stores a URN and never returns the plaintext.
+- `provider` (String) Registered secrets-provider instance name.
+
+
+<a id="nestedatt--secret_references"></a>
+### Nested Schema for `secret_references`
+
+Required:
+
+- `attributes` (Map of String) Provider-specific locator keys; must contain at least one entry.
+- `provider` (String) Registered secrets-provider instance name.
+
 
 <a id="nestedatt--audit"></a>
 ### Nested Schema for `audit`

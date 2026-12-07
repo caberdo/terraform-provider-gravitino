@@ -71,11 +71,31 @@ terraform import gravitino_catalog.example my_metalake.my_catalog
 - `force_destroy` (Boolean) Whether destroying this catalog also drops every schema, table, view, fileset, topic and model underneath it, including objects Terraform does not manage. Defaults to false: the provider disables the catalog before dropping it (removing no metadata) and Gravitino then refuses to drop one that still contains schemas, in which case the provider reports a diagnostic naming this flag and restores the previous in-use state. Set it to true to reproduce the forceful drop.
 - `in_use` (Boolean) Whether the catalog is in use. Gravitino creates every catalog in use, so an omitted value becomes true; set it to false to disable the catalog without dropping its metadata (a disabled catalog is unavailable to clients and fails its connection tests). Changing it sends PATCH /metalakes/{metalake}/catalogs/{catalog} with {"inUse": ...}. Gravitino has no top-level inUse field in its response: the same state is exposed only as the reserved 'in-use' property, which this resource filters out as server-managed, so a change made outside Terraform is not detected. State keeps the value the provider last wrote, and an imported catalog reports true (the creation default) until it is written. The gravitino_catalog data source exposes the server value in properties.
 - `properties` (Map of String, Sensitive) A map of key-value properties for the catalog. May contain credentials (for example JDBC passwords or S3 keys), therefore it is marked sensitive. The reserved 'in-use' key is managed by Gravitino (PATCH .../catalogs/{name}) and cannot be configured here.
+- `secret_bindings` (Attributes Map) Secret bindings written through a registered secrets provider, keyed by property name. Each entry names the provider and carries the plaintext secret; Gravitino writes the secret through the provider and persists a URN as the property value. `plaintext` is write-only: it is sent on create and update, never returned by the API and never refreshed into state. Removing an entry removes the property with a removeProperty request. Must not overlap with `secret_references`. Requires Gravitino >= 2.0.0, which shipped the secrets API. (see [below for nested schema](#nestedatt--secret_bindings))
+- `secret_references` (Attributes Map) Secret references that point at an external locator, keyed by property name. Each entry names the provider and the provider-specific locator attributes; the server builds and persists a URN as the property value. Removing an entry removes the property with a removeProperty request. Must not overlap with `secret_bindings`. Requires Gravitino >= 2.0.0, which shipped the secrets API. (see [below for nested schema](#nestedatt--secret_references))
 
 ### Read-Only
 
 - `audit` (Object) Audit information for the catalog. (see [below for nested schema](#nestedatt--audit))
 - `id` (String) Composite identifier in the format 'metalake.catalog_name'.
+
+<a id="nestedatt--secret_bindings"></a>
+### Nested Schema for `secret_bindings`
+
+Required:
+
+- `plaintext` (String, Sensitive) The plaintext secret to write through the provider. Write-only: the server stores a URN and never returns the plaintext.
+- `provider` (String) Registered secrets-provider instance name.
+
+
+<a id="nestedatt--secret_references"></a>
+### Nested Schema for `secret_references`
+
+Required:
+
+- `attributes` (Map of String) Provider-specific locator keys; must contain at least one entry.
+- `provider` (String) Registered secrets-provider instance name.
+
 
 <a id="nestedatt--audit"></a>
 ### Nested Schema for `audit`

@@ -66,6 +66,8 @@ terraform import gravitino_fileset.example my_metalake.my_catalog.my_schema.my_f
 
 - `comment` (String) A comment or description for the fileset. Changing it is applied in place; setting it to an empty string removes the comment.
 - `properties` (Map of String) A map of key-value properties for the fileset. Adding, changing and removing entries is applied in place.
+- `secret_bindings` (Attributes Map) Secret bindings written through a registered secrets provider, keyed by property name. Each entry names the provider and carries the plaintext secret; Gravitino writes the secret through the provider and persists a URN as the property value. `plaintext` is write-only: it is sent on create and update, never returned by the API and never refreshed into state. Removing an entry removes the property with a removeProperty request. Must not overlap with `secret_references`. Requires Gravitino >= 2.0.0, which shipped the secrets API. (see [below for nested schema](#nestedatt--secret_bindings))
+- `secret_references` (Attributes Map) Secret references that point at an external locator, keyed by property name. Each entry names the provider and the provider-specific locator attributes; the server builds and persists a URN as the property value. Removing an entry removes the property with a removeProperty request. Must not overlap with `secret_bindings`. Requires Gravitino >= 2.0.0, which shipped the secrets API. (see [below for nested schema](#nestedatt--secret_references))
 - `storage_location` (String) The storage location for the fileset. Mandatory for external filesets; managed filesets default to the location of their namespace. Changing it forces the fileset to be recreated: the Gravitino fileset update API cannot change the storage location.
 - `type` (String) The fileset type, either 'managed' or 'external'. Changing it is applied in place on Gravitino 2.0.0 or newer through the updateType request, which leaves the identity, the storage location and the files untouched; on an older server the same change forces the fileset to be recreated, because its update API cannot change the type. Converting to 'external' keeps the data and stops managing it, so dropping the fileset later retains the data; converting to 'managed' hands the data over to Gravitino, which then deletes it when the fileset is dropped. A replacement on an older server drops the existing fileset first, so a managed fileset loses its data and an external fileset loses only its metadata.
 
@@ -73,6 +75,24 @@ terraform import gravitino_fileset.example my_metalake.my_catalog.my_schema.my_f
 
 - `audit` (Object) Audit information for the fileset. The server updates last_modifier and last_modified_time on every in-place update, so this attribute deliberately has no UseStateForUnknown plan modifier: the refreshed values are written to state after apply. (see [below for nested schema](#nestedatt--audit))
 - `id` (String) Composite identifier in the format 'metalake.catalog.schema.fileset'. It changes when the fileset is renamed.
+
+<a id="nestedatt--secret_bindings"></a>
+### Nested Schema for `secret_bindings`
+
+Required:
+
+- `plaintext` (String, Sensitive) The plaintext secret to write through the provider. Write-only: the server stores a URN and never returns the plaintext.
+- `provider` (String) Registered secrets-provider instance name.
+
+
+<a id="nestedatt--secret_references"></a>
+### Nested Schema for `secret_references`
+
+Required:
+
+- `attributes` (Map of String) Provider-specific locator keys; must contain at least one entry.
+- `provider` (String) Registered secrets-provider instance name.
+
 
 <a id="nestedatt--audit"></a>
 ### Nested Schema for `audit`
