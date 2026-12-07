@@ -17,17 +17,20 @@ type FilesetResponse struct {
 }
 
 // FilesetCreateRequest mirrors `FilesetCreateRequest`: name (required), type,
-// comment, storageLocation, storageLocations and properties.
+// comment, storageLocation, storageLocations, properties and the Gravitino
+// 2.0.0 secretBindings/secretReferences additions.
 //
 // `storageLocations` is intentionally not modelled: the spec's `Fileset`
 // response does not return it, so it could never be reconciled into Terraform
 // state and is therefore not exposed by the provider.
 type FilesetCreateRequest struct {
-	Name            string            `json:"name"`
-	Comment         string            `json:"comment,omitempty"`
-	Type            string            `json:"type,omitempty"`
-	StorageLocation string            `json:"storageLocation,omitempty"`
-	Properties      map[string]string `json:"properties,omitempty"`
+	Name             string                     `json:"name"`
+	Comment          string                     `json:"comment,omitempty"`
+	Type             string                     `json:"type,omitempty"`
+	StorageLocation  string                     `json:"storageLocation,omitempty"`
+	Properties       map[string]string          `json:"properties,omitempty"`
+	SecretBindings   map[string]SecretBinding   `json:"secretBindings,omitempty"`
+	SecretReferences map[string]SecretReference `json:"secretReferences,omitempty"`
 }
 
 // FilesetUpdateRequest mirrors `FilesetUpdatesRequest`.
@@ -83,4 +86,32 @@ func NewRemoveFilesetPropertyRequest(property string) interface{} {
 		Type     string `json:"@type"`
 		Property string `json:"property"`
 	}{Type: "removeProperty", Property: property}
+}
+
+// NewSetFilesetSecretBindingRequest builds a `SetFilesetSecretBindingRequest`,
+// the Gravitino 2.0.0 update request that writes a plaintext secret through a
+// provider and persists a URN as the property value.
+func NewSetFilesetSecretBindingRequest(property string, binding SecretBinding) interface{} {
+	return struct {
+		Type      string `json:"@type"`
+		Property  string `json:"property"`
+		Provider  string `json:"provider"`
+		Plaintext string `json:"plaintext"`
+	}{Type: "setSecretBinding", Property: property, Provider: binding.Provider, Plaintext: binding.Plaintext}
+}
+
+// NewSetFilesetSecretReferenceRequest builds a
+// `SetFilesetSecretReferenceRequest`, the Gravitino 2.0.0 update request that
+// points a property at an external secret locator.
+func NewSetFilesetSecretReferenceRequest(property string, reference SecretReference) interface{} {
+	attributes := reference.Attributes
+	if attributes == nil {
+		attributes = map[string]string{}
+	}
+	return struct {
+		Type       string            `json:"@type"`
+		Property   string            `json:"property"`
+		Provider   string            `json:"provider"`
+		Attributes map[string]string `json:"attributes"`
+	}{Type: "setSecretReference", Property: property, Provider: reference.Provider, Attributes: attributes}
 }
