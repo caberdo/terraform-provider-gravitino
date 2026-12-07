@@ -23,6 +23,7 @@ import (
 	dsidpuser "github.com/gravitino/terraform-provider-gravitino/internal/datasources/idp_user"
 	dsjob "github.com/gravitino/terraform-provider-gravitino/internal/datasources/job"
 	dsjobtemplate "github.com/gravitino/terraform-provider-gravitino/internal/datasources/job_template"
+	dskbarticle "github.com/gravitino/terraform-provider-gravitino/internal/datasources/kb_article"
 	dsmetalake "github.com/gravitino/terraform-provider-gravitino/internal/datasources/metalake"
 	dsmodel "github.com/gravitino/terraform-provider-gravitino/internal/datasources/model"
 	dsmodelversion "github.com/gravitino/terraform-provider-gravitino/internal/datasources/model_version"
@@ -48,6 +49,7 @@ import (
 	rsidpuser "github.com/gravitino/terraform-provider-gravitino/internal/resources/idp_user"
 	rsjob "github.com/gravitino/terraform-provider-gravitino/internal/resources/job"
 	rsjobtemplate "github.com/gravitino/terraform-provider-gravitino/internal/resources/job_template"
+	rskbarticle "github.com/gravitino/terraform-provider-gravitino/internal/resources/kb_article"
 	rsmetalake "github.com/gravitino/terraform-provider-gravitino/internal/resources/metalake"
 	rsmodel "github.com/gravitino/terraform-provider-gravitino/internal/resources/model"
 	rsmodelversion "github.com/gravitino/terraform-provider-gravitino/internal/resources/model_version"
@@ -562,6 +564,10 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dsuser.NewGetDataSource,
 		dsidpuser.NewDataSource,
 		dsidpgroup.NewDataSource,
+		dskbarticle.NewListDataSource,
+		dskbarticle.NewDataSource,
+		dskbarticle.NewTermsDataSource,
+		dskbarticle.NewObjectsDataSource,
 	}
 }
 
@@ -593,5 +599,6 @@ func (p *GravitinoProvider) Resources(_ context.Context) []func() resource.Resou
 		rsuser.New,
 		rsidpuser.New,
 		rsidpgroup.New,
+		rskbarticle.NewKbArticleResource,
 	}
 }
