@@ -58,6 +58,16 @@ func NewRemoveFilesetCommentRequest() interface{} {
 	}{Type: "removeComment"}
 }
 
+// NewUpdateFilesetTypeRequest builds an `UpdateFilesetTypeRequest`, the
+// `updateType` request Gravitino 2.0.0 added to change a fileset between managed
+// and external without changing its identity, storage locations or files.
+func NewUpdateFilesetTypeRequest(newType string) interface{} {
+	return struct {
+		Type    string `json:"@type"`
+		NewType string `json:"newType"`
+	}{Type: "updateType", NewType: newType}
+}
+
 // NewSetFilesetPropertyRequest builds a `SetFilesetPropertyRequest`.
 func NewSetFilesetPropertyRequest(property, value string) interface{} {
 	return struct {

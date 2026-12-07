@@ -2,6 +2,7 @@ package fileset
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models"
@@ -25,6 +26,7 @@ import (
 var _ resource.Resource = &FilesetResource{}
 var _ resource.ResourceWithImportState = &FilesetResource{}
 var _ resource.ResourceWithConfigure = &FilesetResource{}
+var _ resource.ResourceWithModifyPlan = &FilesetResource{}
 
 type FilesetResource struct {
 	providerbase.Resource
@@ -103,16 +105,17 @@ func (r *FilesetResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			"type": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
-				Description: "The fileset type, either 'managed' or 'external'. Changing it forces the fileset to be recreated: the Gravitino fileset update API cannot change the type.",
+				Description: "The fileset type, either 'managed' or 'external'. Changing it is applied in place on Gravitino 2.0.0 or newer through the updateType request, which leaves the identity, the storage location and the files untouched; on an older server the same change forces the fileset to be recreated, because its update API cannot change the type. Converting to 'external' keeps the data and stops managing it, so dropping the fileset later retains the data; converting to 'managed' hands the data over to Gravitino, which then deletes it when the fileset is dropped. A replacement on an older server drops the existing fileset first, so a managed fileset loses its data and an external fileset loses only its metadata.",
 				Validators: []validator.String{
 					stringvalidator.OneOf("managed", "external"),
 				},
 				PlanModifiers: []planmodifier.String{
-					// UseStateForUnknown must run first: an omitted Optional+Computed
-					// attribute is unknown in the plan, and RequiresReplace would then
-					// consider every update a change of this attribute.
+					// UseStateForUnknown: an omitted Optional+Computed attribute is
+					// unknown in the plan, and the type change would then look like
+					// a change on every update. Whether a type change is applied in
+					// place or replaces the fileset depends on the server version,
+					// which a plan modifier cannot read: ModifyPlan decides it.
 					stringplanmodifier.UseStateForUnknown(),
-					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"storage_location": schema.StringAttribute{
@@ -140,6 +143,91 @@ func (r *FilesetResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 		},
 	}
+}
+
+// ModifyPlan decides whether a change of `type` can be applied in place or
+// needs a new fileset. The decision cannot live in a plan modifier: only
+// Gravitino 2.0.0 and newer serve the `updateType` request, so it depends on the
+// server version the plan modifiers cannot read.
+func (r *FilesetResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// A create has no state to compare with and a destroy has no plan: neither
+	// can carry a type change.
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return
+	}
+
+	var plan, state FilesetResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// An omitted Optional+Computed type is resolved from state by
+	// UseStateForUnknown before ModifyPlan runs, but an unknown value carries no
+	// information either way.
+	if plan.Type.IsUnknown() || plan.Type.IsNull() ||
+		state.Type.IsUnknown() || state.Type.IsNull() ||
+		plan.Type.Equal(state.Type) {
+		return
+	}
+
+	version, err := r.resolveServerVersion(ctx)
+	if err != nil || !models.ValidServerVersion(version) {
+		// Fail open, matching client.CheckMinimumVersion: a blocked version
+		// endpoint must not turn a conversion the server may well serve into a
+		// destroy-and-recreate that drops the fileset (and, for a managed
+		// fileset, its data). Update names the required version whenever the
+		// version is known to be too old.
+		tflog.Warn(ctx, "Cannot detect the Gravitino version; planning the fileset type change in place", map[string]interface{}{
+			"metalake": state.Metalake.ValueString(),
+			"catalog":  state.Catalog.ValueString(),
+			"schema":   state.Schema.ValueString(),
+			"name":     state.Name.ValueString(),
+			"error":    versionError(err),
+		})
+		resp.Diagnostics.AddAttributeWarning(
+			path.Root("type"),
+			"Cannot verify that the fileset type can be changed in place",
+			fmt.Sprintf("Changing a fileset type in place requires Gravitino >= 2.0.0 and the server version could not be detected, so Terraform plans the change in place (%s -> %s) rather than replacing the fileset, which would drop it. If the server predates 2.0.0, the apply fails instead.",
+				state.Type.ValueString(), plan.Type.ValueString()),
+		)
+		return
+	}
+
+	if models.ServerVersionAtLeast(version, 2, 0, 0) {
+		return
+	}
+
+	// Older servers have no updateType request, so the only way to change the
+	// type is to drop and recreate the fileset. Say so: a replacement drops the
+	// current fileset, and the plan must not hide that behind a version number.
+	resp.RequiresReplace = append(resp.RequiresReplace, path.Root("type"))
+	resp.Diagnostics.AddAttributeWarning(
+		path.Root("type"),
+		"Changing a fileset type requires Gravitino >= 2.0.0",
+		fmt.Sprintf("The server reports Gravitino version %q, which cannot change the type of an existing fileset: Terraform therefore plans a replacement (%s -> %s) that drops the current fileset and creates a new one, keeping neither its identity nor, for a managed fileset, its data. Gravitino >= 2.0.0 applies the same change in place with updateType.",
+			version, state.Type.ValueString(), plan.Type.ValueString()),
+	)
+}
+
+// resolveServerVersion returns the version the plan decision needs. The version
+// detected at provider.Configure is reused, and GET /api/version is only probed
+// when none was detected. Schema-only unit tests have no client, which counts as
+// an unknown version.
+func (r *FilesetResource) resolveServerVersion(ctx context.Context) (string, error) {
+	if r.Client == nil {
+		return "", nil
+	}
+	return r.Client.ResolveServerVersion(ctx)
+}
+
+// versionError renders the reason a version probe failed for a log field.
+func versionError(err error) string {
+	if err == nil {
+		return "the server reported no parsable version"
+	}
+	return err.Error()
 }
 
 func (r *FilesetResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -225,12 +313,32 @@ func (r *FilesetResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	tflog.Debug(ctx, "Updating fileset", map[string]interface{}{"metalake": state.Metalake.ValueString(), "catalog": state.Catalog.ValueString(), "schema": state.Schema.ValueString(), "name": oldName})
 
-	// type, storage_location and the parents are RequiresReplace, so only name,
+	// storage_location and the parents are RequiresReplace, so only name, type,
 	// comment and properties can reach this point.
 	var updates []interface{}
 
 	if !plan.Name.IsUnknown() && !plan.Name.Equal(state.Name) {
 		updates = append(updates, models.NewRenameFilesetRequest(plan.Name.ValueString()))
+	}
+
+	// The type is mutable in place from Gravitino 2.0.0, whose updateType request
+	// keeps the identity, the storage locations and the files. ModifyPlan plans a
+	// replacement when the server is known to predate it, so a type change reaches
+	// this point only on 2.0.0 or newer, or when the version could not be read.
+	// Resolve it once more so a version that became readable fails with an explicit
+	// diagnostic instead of the server's opaque 400; a version that stays unreadable
+	// is permissive, because the request may well be served.
+	if !plan.Type.IsUnknown() && !plan.Type.Equal(state.Type) {
+		version, err := r.resolveServerVersion(ctx)
+		if err == nil && models.ValidServerVersion(version) && !models.ServerVersionAtLeast(version, 2, 0, 0) {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("type"),
+				"Changing a fileset type in place requires Gravitino >= 2.0.0",
+				fmt.Sprintf("The server reports Gravitino version %q, which cannot change the type of an existing fileset. Gravitino >= 2.0.0 applies the same change in place with updateType.", version),
+			)
+			return
+		}
+		updates = append(updates, models.NewUpdateFilesetTypeRequest(plan.Type.ValueString()))
 	}
 
 	// comment and properties are Optional+Computed: when the configuration omits

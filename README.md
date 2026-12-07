@@ -185,6 +185,12 @@ Gravitino 2.0.0 selects policies through tags, so the direct-association surface
 The `gravitino_secrets` data source is supported from 2.0.0, which shipped the secrets API (the
 1.4 line never released).
 
+Gravitino 2.0.0 can also convert a fileset between managed and external in place:
+
+| Capability | 1.1.1 – 1.3.1 | 2.0.0 |
+|---|---|---|
+| `gravitino_fileset` `type` change | forces a replacement: the update API cannot change the type | applied in place through `updateType`, keeping the fileset identity, storage locations and files |
+
 ## Authentication
 
 The provider supports five authentication methods: `none` (default), `simple`, `basic`, `oauth`,
