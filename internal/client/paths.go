@@ -52,6 +52,23 @@ func objectPath(metalake, objectType, objectFullName string) string {
 	return metalakePath(metalake) + "/objects/" + url.PathEscape(objectType) + "/" + url.PathEscape(objectFullName)
 }
 
+// tagPoliciesPath builds /metalakes/{metalake}/tags/{tag}/policies, the
+// collection of policies associated with a tag (Gravitino >= 2.0.0).
+func tagPoliciesPath(metalake, tag string) string {
+	return entityPath(metalake, "tags", tag) + "/policies"
+}
+
+// tagPolicyPath builds /metalakes/{metalake}/tags/{tag}/policies/{policy}.
+func tagPolicyPath(metalake, tag, policy string) string {
+	return tagPoliciesPath(metalake, tag) + "/" + url.PathEscape(policy)
+}
+
+// policyTagsPath builds /metalakes/{metalake}/policies/{policy}/tags, the tags
+// that select a policy (Gravitino >= 2.0.0).
+func policyTagsPath(metalake, policy string) string {
+	return entityPath(metalake, "policies", policy) + "/tags"
+}
+
 // kbArticlesPath builds /metalakes/{metalake}/kb-articles.
 func kbArticlesPath(metalake string) string {
 	return collectionPath(metalake, "kb-articles")
