@@ -292,11 +292,15 @@ func TestFilesetResourceSchema(t *testing.T) {
 	if len(typeAttr.Validators) == 0 {
 		t.Error("type must validate its enum values")
 	}
-	// UseStateForUnknown must run before RequiresReplace, otherwise an omitted
-	// Optional+Computed attribute is unknown in the plan and every update is
-	// planned as a replacement (measured with terraform 1.14).
-	if len(typeAttr.PlanModifiers) != 2 {
-		t.Fatalf("type must have two plan modifiers, got %d", len(typeAttr.PlanModifiers))
+	// Changing the type is applied in place from Gravitino 2.0.0, and only an
+	// older server needs a replacement. The decision depends on the server
+	// version, which a plan modifier cannot read, so ModifyPlan makes it: the
+	// attribute must carry UseStateForUnknown and no RequiresReplace.
+	if len(typeAttr.PlanModifiers) != 1 {
+		t.Fatalf("type must carry exactly the UseStateForUnknown plan modifier, got %d", len(typeAttr.PlanModifiers))
+	}
+	if _, replace := unitStringPlanModifiers(t, typeAttr, "managed", "external", false, false); replace {
+		t.Error("changing type must not force replacement: ModifyPlan decides it from the server version")
 	}
 
 	storageAttr, ok := s.Attributes["storage_location"].(resourceSchema.StringAttribute)
@@ -330,7 +334,11 @@ func TestFilesetResourceSchema(t *testing.T) {
 func TestFilesetResourceRequiresReplace(t *testing.T) {
 	s := unitFilesetSchema(t, res.New())
 
-	for _, name := range []string{"metalake", "catalog", "schema", "type", "storage_location"} {
+	// type is deliberately absent: ModifyPlan forces the replacement only on a
+	// server that predates Gravitino 2.0.0 (see
+	// TestFilesetResourceModifyPlanReplacesTypeOnOlderServer), because 2.0.0 and
+	// newer apply it in place.
+	for _, name := range []string{"metalake", "catalog", "schema", "storage_location"} {
 		attr, ok := s.Attributes[name].(resourceSchema.StringAttribute)
 		if !ok {
 			t.Fatalf("%s must be a string attribute, got %#v", name, s.Attributes[name])
