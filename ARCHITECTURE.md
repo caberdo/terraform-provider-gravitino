@@ -92,6 +92,14 @@ type Client struct {
 * No exported `*Client` method may be left without a call site: `scripts/dead-client-methods.sh`
   fails CI on one. The check is grep-based because `deadcode -test ./...` treats every exported
   method of a type that escapes through `any` as reachable and therefore reports none of them.
+* `bulk.yaml` is deliberately not wrapped. Gravitino 2.0.0's six best-effort
+  `POST /bulk/metalakes/{metalake}/{users,groups,roles}/{add,remove}` endpoints compress many
+  writes into one request (at most `gravitino.server.bulk.maxItems`, default 100), while Terraform
+  plans, applies and reports one object at a time. There is therefore no `bulk.go`, no
+  `BulkError`/`BulkSummary` model and no version gate for them; a `/bulk` client added in 0.4.0 was
+  removed again in 0.7.0 as dead code. The decision and its reasoning are in issue #132 and in the
+  [ROADMAP's non-goals](./ROADMAP.md#explicit-non-goals); a provider-internal import or refresh
+  speed-up would be a separate proposal with its own partial-failure contract.
 
 ## Authentication (`internal/client/auth`, 12 files)
 

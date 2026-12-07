@@ -101,6 +101,14 @@ organization also has 2FA enforcement and secret scanning turned off.
   Terraform-managed object: it has no CRUD shape, no state to drift and nothing to plan. The
   provider therefore has no lineage client; if that ever changes it must arrive with a resource
   whose state justifies the model (issue #72).
+* **No bulk user, group or role API.** Gravitino 2.0.0 adds six best-effort endpoints —
+  `POST /bulk/metalakes/{metalake}/{users,groups,roles}/{add,remove}` (`bulk.yaml`) — capped at
+  `gravitino.server.bulk.maxItems` items per request (default 100) and answering with per-item
+  errors plus a `total`/`succeeded`/`failed` summary. Terraform plans, applies and diagnoses one
+  object at a time, so these endpoints add no capability a configuration can express; using them
+  would only compress the provider's own request count, in exchange for a partial-failure path
+  that must never hide an item-level error. They stay unwrapped (issue #132). A future import or
+  refresh speed-up is a separate proposal that must show the measured problem first.
 * **No breaking schema changes.** Renaming or removing a Terraform type or attribute breaks user
   state, so it only happens with a documented upgrade path and a major version.
 * **No hosted service, paid tier or telemetry.** This repository is the whole product; the provider
