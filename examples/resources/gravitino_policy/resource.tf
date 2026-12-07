@@ -22,3 +22,33 @@ resource "gravitino_policy" "data_retention" {
     rule1 = "123"
   }
 }
+
+# Gravitino 2.0.0 adds built-in policy types. Set exactly the content block
+# that matches policy_type; the provider rejects content of another type.
+resource "gravitino_policy" "compaction" {
+  metalake    = gravitino_metalake.example.name
+  name        = "compaction"
+  comment     = "Compact small files every night"
+  policy_type = "system_iceberg_compaction"
+  enabled     = true
+
+  iceberg_compaction {
+    time_trigger      = "0 0 * * * ?"
+    max_partition_num = 5
+    rewrite_strategy  = "binpack"
+  }
+}
+
+# system_row_filter, system_column_mask and system_access_control are
+# experimental in Gravitino 2.0.0.
+resource "gravitino_policy" "analyst_access" {
+  metalake    = gravitino_metalake.example.name
+  name        = "analyst_access"
+  policy_type = "system_access_control"
+  enabled     = true
+
+  access_control {
+    privileges       = ["SELECT_TABLE"]
+    applicable_roles = ["analyst"]
+  }
+}

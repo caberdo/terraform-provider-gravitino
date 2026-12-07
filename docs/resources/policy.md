@@ -2,12 +2,12 @@
 page_title: "gravitino_policy Resource - terraform-provider-gravitino"
 subcategory: ""
 description: |-
-  
+  Manages a Gravitino policy. policy_type = "custom" works on every supported server; the built-in system_* types were added by Gravitino 2.0.0 and fail with an explicit version diagnostic on an older server. A built-in policy sets exactly the content block that matches its policy_type.
 ---
 
 # gravitino_policy Resource
 
-
+Manages a Gravitino policy. `policy_type = "custom"` works on every supported server; the built-in `system_*` types were added by Gravitino 2.0.0 and fail with an explicit version diagnostic on an older server. A built-in policy sets exactly the content block that matches its `policy_type`.
 
 ## Example Usage
 
@@ -36,6 +36,36 @@ resource "gravitino_policy" "data_retention" {
     rule1 = "123"
   }
 }
+
+# Gravitino 2.0.0 adds built-in policy types. Set exactly the content block
+# that matches policy_type; the provider rejects content of another type.
+resource "gravitino_policy" "compaction" {
+  metalake    = gravitino_metalake.example.name
+  name        = "compaction"
+  comment     = "Compact small files every night"
+  policy_type = "system_iceberg_compaction"
+  enabled     = true
+
+  iceberg_compaction {
+    time_trigger      = "0 0 * * * ?"
+    max_partition_num = 5
+    rewrite_strategy  = "binpack"
+  }
+}
+
+# system_row_filter, system_column_mask and system_access_control are
+# experimental in Gravitino 2.0.0.
+resource "gravitino_policy" "analyst_access" {
+  metalake    = gravitino_metalake.example.name
+  name        = "analyst_access"
+  policy_type = "system_access_control"
+  enabled     = true
+
+  access_control {
+    privileges       = ["SELECT_TABLE"]
+    applicable_roles = ["analyst"]
+  }
+}
 ```
 
 ## Import
@@ -54,20 +84,116 @@ terraform import gravitino_policy.example my_metalake.my_policy
 
 - `metalake` (String) The metalake name.
 - `name` (String) The policy name. Renaming is performed in-place via the API's rename update.
-- `supported_object_types` (Set of String) The object types this policy supports. One or more of: CATALOG, SCHEMA, TABLE, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, ONTOLOGY, VIEW, FUNCTION. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected at create/update time on older servers. Updated in-place through the API's updateContent request.
 
 ### Optional
 
+- `access_control` (Block, Optional) Content of a `system_access_control` policy: privileges granted to the listed roles. Experimental in Gravitino 2.0.0. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedblock--access_control))
+- `column_mask` (Block, Optional) Content of a `system_column_mask` policy, a restricted-sql-v1 column-mask expression. Experimental in Gravitino 2.0.0. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedblock--column_mask))
 - `comment` (String) A comment or description for the policy.
 - `custom_rules` (Map of String) A map of custom rules for the policy. The API accepts any JSON value per rule; non-string server values are rendered as their JSON encoding (e.g. the number 123 as "123").
 - `enabled` (Boolean) Whether the policy is enabled. Toggled through the API's setPolicy (PATCH) endpoint.
-- `policy_type` (String) The policy type. Only 'custom' is currently supported. Changing it requires creating a new policy.
+- `iceberg_compaction` (Block, Optional) Content of a `system_iceberg_compaction` policy: Iceberg compaction thresholds, rewrite options and TMS execution peers. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedblock--iceberg_compaction))
+- `iceberg_orphan_file_removal` (Block, Optional) Content of a `system_iceberg_orphan_file_removal` policy: table-level orphan cleanup. Orphan cleanup is time-trigger-only, so commit_trigger must be false or omitted. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedblock--iceberg_orphan_file_removal))
+- `iceberg_rewrite_manifests` (Block, Optional) Content of a `system_iceberg_rewrite_manifests` policy: manifest-count thresholds for one resolved Iceberg partition spec. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedblock--iceberg_rewrite_manifests))
+- `iceberg_snapshot_expiration` (Block, Optional) Content of a `system_iceberg_snapshot_expiration` policy: snapshot expiration options. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedblock--iceberg_snapshot_expiration))
+- `policy_type` (String) The policy type: `custom` or one of the built-in `system_*` types (system_iceberg_compaction, system_iceberg_orphan_file_removal, system_iceberg_rewrite_manifests, system_iceberg_snapshot_expiration, system_row_filter, system_column_mask, system_access_control). Known values are matched case-insensitively and sent to the server in their canonical lower-case form; the configured spelling is kept in state. The built-in types require Gravitino >= 2.0.0. Changing the canonical type requires creating a new policy.
 - `properties` (Map of String) A map of key-value properties for the policy.
+- `row_filter` (Block, Optional) Content of a `system_row_filter` policy, a restricted-sql-v1 row-filter expression. Experimental in Gravitino 2.0.0. Requires Gravitino >= 2.0.0. (see [below for nested schema](#nestedblock--row_filter))
+- `supported_object_types` (Set of String) The object types this policy supports; required for `custom` and not used by the built-in types. One or more of: CATALOG, SCHEMA, TABLE, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, ONTOLOGY, VIEW, FUNCTION. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected at create/update time on older servers. On Gravitino 2.0.0 the field is declarative only: it is not enforced, does not filter which objects a policy applies to, and object policy lookup ignores it. Updated in-place through the API's updateContent request.
 
 ### Read-Only
 
 - `audit` (Object) Audit information for the policy. (see [below for nested schema](#nestedatt--audit))
 - `id` (String) Composite identifier in the format 'metalake.policy_name'.
+
+<a id="nestedblock--access_control"></a>
+### Nested Schema for `access_control`
+
+Optional:
+
+- `applicable_roles` (Set of String) Required when this block is set. The names of the roles the rule applies to; must contain at least one role.
+- `privileges` (Set of String) Required when this block is set. The privileges granted when the rule matches. One or more of: SELECT_TABLE, MODIFY_TABLE, PROBE_TABLE_LIKE, SELECT_VIEW, READ_FILESET, WRITE_FILESET, CONSUME_TOPIC, PRODUCE_TOPIC, USE_MODEL, EXECUTE_FUNCTION, USE_SEMANTIC_MODEL, USE_ONTOLOGY.
+
+
+<a id="nestedblock--column_mask"></a>
+### Nested Schema for `column_mask`
+
+Optional:
+
+- `expression` (String) Required when this block is set. A complete restricted-sql-v1 definition such as `(value STRING) RETURNS STRING -> show_last_4(value)`. Exactly one parameter is required and its type must equal the return type; the UTF-8 source must not exceed 16 KiB.
+
+
+<a id="nestedblock--iceberg_compaction"></a>
+### Nested Schema for `iceberg_compaction`
+
+Optional:
+
+- `commit_trigger` (Boolean) When true, a successful Iceberg REST table update can enqueue commit-triggered maintenance. Mutually exclusive with a non-blank time_trigger.
+- `data_file_mse_weight` (Number) The scoring weight of the data-file mean squared error. Defaults to 1.
+- `delete_file_number_weight` (Number) The scoring weight of the delete-file count. Defaults to 100.
+- `job_options` (Map of String) An optional Spark/job option bag. Keys and values must be non-blank.
+- `max_partition_num` (Number) The maximum number of partitions to compact per run. Defaults to 50.
+- `min_data_file_mse` (Number) The minimum data-file mean squared error that makes a partition worth compacting. Defaults to 405323966463344.
+- `min_delete_file_number` (Number) The minimum number of delete files that makes a partition worth compacting. Defaults to 1.
+- `min_interval_ms` (Number) An optional cooldown in milliseconds after a finished run of this policy on a table. Allowed only when commit_trigger is true. Omit it to use the per-type default.
+- `rewrite_options` (Map of String) Rewrite options passed to Iceberg. Keys must match `[A-Za-z0-9._-]+` and values must be non-blank; do not include the `job.options.` prefix.
+- `rewrite_strategy` (String) The Iceberg rewrite_data_files strategy: `binpack` or `sort`. Defaults to `binpack`. `sort` requires a non-empty sort_order; `binpack` requires an empty one.
+- `sort_order` (String) The Iceberg rewrite_data_files top-level sort_order. Required when rewrite_strategy is `sort` and must be empty for `binpack`.
+- `time_trigger` (String) An optional six-field Quartz cron expression (`second minute hour day-of-month month day-of-week`). Mutually exclusive with commit_trigger=true.
+- `updater_options` (Map of String) An optional updater option bag (for example `gravitino_uri`). Keys and values must be non-blank.
+
+
+<a id="nestedblock--iceberg_orphan_file_removal"></a>
+### Nested Schema for `iceberg_orphan_file_removal`
+
+Optional:
+
+- `commit_trigger` (Boolean) When true, a successful Iceberg REST table update can enqueue commit-triggered maintenance. Mutually exclusive with a non-blank time_trigger.
+- `dry_run` (Boolean) When true, list candidates without deleting them. Defaults to false.
+- `job_options` (Map of String) An optional Spark/job option bag. Keys and values must be non-blank.
+- `location` (String) An optional scan location within the target table's storage root.
+- `older_than_days` (Number) The minimum age of orphan files in days, including for dry runs. Defaults to 3.
+- `time_trigger` (String) An optional six-field Quartz cron expression (`second minute hour day-of-month month day-of-week`). Mutually exclusive with commit_trigger=true.
+- `updater_options` (Map of String) An optional updater option bag (for example `gravitino_uri`). Keys and values must be non-blank.
+
+
+<a id="nestedblock--iceberg_rewrite_manifests"></a>
+### Nested Schema for `iceberg_rewrite_manifests`
+
+Optional:
+
+- `commit_trigger` (Boolean) When true, a successful Iceberg REST table update can enqueue commit-triggered maintenance. Mutually exclusive with a non-blank time_trigger.
+- `job_options` (Map of String) An optional Spark/job option bag. Keys and values must be non-blank.
+- `manifest_count_threshold` (Number) The inclusive manifest count that triggers a rewrite, matching Iceberg's commit.manifest.min-count-to-merge. Defaults to 100.
+- `min_interval_ms` (Number) An optional cooldown in milliseconds after a finished run of this policy on a table. Allowed only when commit_trigger is true. Omit it to use the per-type default.
+- `spec_id` (Number) The existing partition spec ID. Omit it to use Iceberg's current default at evaluation.
+- `time_trigger` (String) An optional six-field Quartz cron expression (`second minute hour day-of-month month day-of-week`). Mutually exclusive with commit_trigger=true.
+- `updater_options` (Map of String) An optional updater option bag (for example `gravitino_uri`). Keys and values must be non-blank.
+- `use_caching` (Boolean) An optional caching setting. Omit it to preserve the Iceberg runtime default.
+
+
+<a id="nestedblock--iceberg_snapshot_expiration"></a>
+### Nested Schema for `iceberg_snapshot_expiration`
+
+Optional:
+
+- `commit_trigger` (Boolean) When true, a successful Iceberg REST table update can enqueue commit-triggered maintenance. Mutually exclusive with a non-blank time_trigger.
+- `job_options` (Map of String) An optional Spark/job option bag. Keys and values must be non-blank.
+- `min_interval_ms` (Number) An optional cooldown in milliseconds after a finished run of this policy on a table. Allowed only when commit_trigger is true. Omit it to use the per-type default.
+- `older_than_days` (Number) The minimum age of snapshots eligible for expiration, in days. Defaults to 5 (the Iceberg default).
+- `retain_last` (Number) The minimum number of recent snapshots to keep regardless of age. Defaults to 1.
+- `stream_results` (Boolean) Whether the expire job streams intermediate delete results. Defaults to false.
+- `time_trigger` (String) An optional six-field Quartz cron expression (`second minute hour day-of-month month day-of-week`). Mutually exclusive with commit_trigger=true.
+- `updater_options` (Map of String) An optional updater option bag (for example `gravitino_uri`). Keys and values must be non-blank.
+
+
+<a id="nestedblock--row_filter"></a>
+### Nested Schema for `row_filter`
+
+Optional:
+
+- `expression` (String) Required when this block is set. A complete restricted-sql-v1 definition such as `(region STRING) RETURNS BOOLEAN -> region = 'US'`. Parameters must be declared and the body must return BOOLEAN; the UTF-8 source must not exceed 16 KiB.
+
 
 <a id="nestedatt--audit"></a>
 ### Nested Schema for `audit`

@@ -140,6 +140,31 @@ func (c *Client) CheckPolicyObjectTypesSupported(ctx context.Context, objectType
 	return nil
 }
 
+// CheckPolicyTypeSupported returns an error when policyType is one of the
+// built-in policy types that Gravitino 2.0.0 added to policies.yaml and the
+// server reports an older version. `custom` exists in every supported release
+// and is always accepted.
+//
+// The gate fails closed: an unknown version returns the version-lookup error,
+// because an older server rejects a built-in type with an opaque HTTP 400 and
+// the provider cannot tell whether it is safe to send.
+func (c *Client) CheckPolicyTypeSupported(ctx context.Context, policyType string) error {
+	if !models.PolicyTypeRequiresGravitino200(policyType) {
+		return nil
+	}
+	canonical := models.CanonicalPolicyType(policyType)
+
+	version, err := c.ResolveServerVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify that policy type %q is supported by the server: %w", canonical, err)
+	}
+	if !models.ServerVersionAtLeast(version, 2, 0, 0) {
+		return fmt.Errorf("policy type %q requires Gravitino >= 2.0.0, but the server reports version %q",
+			canonical, version)
+	}
+	return nil
+}
+
 // CheckRoleValuesSupported returns an error when a role's securable objects use
 // a privilege name or an object type that Gravitino 2.0.0 added to roles.yaml
 // and the server reports an older version. The diagnostic names the offending
