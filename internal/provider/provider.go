@@ -32,6 +32,7 @@ import (
 	dspolicy "github.com/gravitino/terraform-provider-gravitino/internal/datasources/policy"
 	dsrole "github.com/gravitino/terraform-provider-gravitino/internal/datasources/role"
 	dsschema "github.com/gravitino/terraform-provider-gravitino/internal/datasources/schema"
+	dssecretproviders "github.com/gravitino/terraform-provider-gravitino/internal/datasources/secret_providers"
 	dssecrets "github.com/gravitino/terraform-provider-gravitino/internal/datasources/secrets"
 	dsstatistics "github.com/gravitino/terraform-provider-gravitino/internal/datasources/statistics"
 	dstable "github.com/gravitino/terraform-provider-gravitino/internal/datasources/table"
@@ -559,6 +560,7 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dsdomain.NewObjectDomainsDataSource,
 		dscredential.New,
 		dssecrets.New,
+		dssecretproviders.New,
 		dsrole.New,
 		dsrole.NewRoleDataSource,
 		dsrole.NewMetalakeRolesDataSource,
