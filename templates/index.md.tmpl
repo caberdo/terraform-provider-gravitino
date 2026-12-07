@@ -94,7 +94,8 @@ FAQ.
   `1.2.0` is still accepted by the gates but falls outside the tested window.
 - The schema accepts the union of the supported versions and a runtime gate refuses a value or an
   endpoint an older server does not have with a diagnostic naming the required version
-  (`Gravitino >= 1.2.0`, `>= 1.3.0` or `>= 1.3.1`) instead of the server's opaque `400`/`404`.
+  (`Gravitino >= 1.2.0`, `>= 1.3.0`, `>= 1.3.1` or `>= 2.0.0`) instead of the server's opaque
+  `400`/`404`.
   A surface that 2.0.0 removed fails the same way and names what replaced it. Restricted
   attributes say so in their schema description.
 - Some resources need server-side configuration: `gravitino_role`, `gravitino_owner`,
@@ -128,6 +129,13 @@ FAQ.
 | `gravitino_iceberg_rest_service` data source | endpoint does not exist | returns `uri`, or `null` when the service is unavailable | returns `uri`, or `null` when the service is unavailable |
 | `gravitino_catalog_connection_test` existing-catalog variant | endpoint does not exist | supported | supported |
 | `gravitino_catalog_connection_test` proposed-configuration variant | supported | supported | supported |
+
+### Gravitino 2.0.0 additions
+
+| Capability | 1.3.1 | 2.0.0 |
+|---|---|---|
+| `gravitino_table` index `index_type` (`data_skipping_ngrambfv1`, `data_skipping_tokenbfv1`, `data_skipping_text`, `data_skipping_vector_similarity`, `data_skipping_annoy`, `data_skipping_usearch`) | rejected at create with an explicit diagnostic | accepted |
+| `gravitino_table` / `gravitino_view` column type `variant`, `null`, `geometry`, `geography`, `geometry(<srid>)` and `geography(<crs>,<algorithm>)` | rejected at create/update with an explicit diagnostic | accepted; Gravitino validates the parameters of the parameterised forms |
 
 ### Gravitino 2.0.0 removals
 

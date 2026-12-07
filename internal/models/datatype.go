@@ -38,6 +38,38 @@ const (
 // "decimal(10,2)", "byte unsigned", "timestamp(3)").
 var primitiveTypePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_ ]*(\([0-9]+(,[0-9]+)?\))?$`)
 
+// spatialTypePattern accepts the parameterised geometry and geography forms that
+// Gravitino 2.0.0 documents as geometry(srid) and geography(crs,algorithm). Their
+// arguments are names such as "EPSG:4326" and "spherical", not the numeric
+// arguments the other parameterised primitives take, so primitiveTypePattern
+// rejects them. The provider only checks the shape: datatype.yaml's
+// WritablePrimitiveType states that parameters are validated by the server, and
+// the set of CRS names and algorithms Gravitino accepts is not part of the spec.
+var spatialTypePattern = regexp.MustCompile(`(?i)^(geometry|geography)\([^()]+\)$`)
+
+// validPrimitiveTypeName reports whether name is the Terraform spelling of a
+// primitive data type Gravitino understands.
+func validPrimitiveTypeName(name string) bool {
+	return primitiveTypePattern.MatchString(name) || spatialTypePattern.MatchString(name)
+}
+
+// PrimitiveTypeRequiresGravitino200 reports whether a primitive type name only
+// exists from Gravitino 2.0.0 on. datatype.yaml added variant, null, geometry and
+// geography (with the parameterised geometry(srid) and geography(crs,algorithm)
+// forms) in v2.0.0, so an older server rejects them with an opaque error.
+func PrimitiveTypeRequiresGravitino200(typeName string) bool {
+	name := strings.ToLower(strings.TrimSpace(typeName))
+	if i := strings.IndexByte(name, '('); i >= 0 {
+		name = strings.TrimSpace(name[:i])
+	}
+	switch name {
+	case "variant", "null", "geometry", "geography":
+		return true
+	default:
+		return false
+	}
+}
+
 // DataType mirrors datatype.yaml#/DataType.
 //
 // Gravitino serialises a primitive type as a bare JSON string ("integer",
@@ -276,6 +308,52 @@ func (d DataType) UsesExternalType() bool {
 	return false
 }
 
+// Gravitino200Primitive returns the name of the first primitive type that only
+// Gravitino 2.0.0 accepts (variant, null, geometry or geography, including the
+// parameterised geometry(srid) and geography(crs,algorithm) forms) in this type
+// or any type nested in it, or the empty string when the type uses none.
+func (d DataType) Gravitino200Primitive() string {
+	if !d.IsStructured() && PrimitiveTypeRequiresGravitino200(d.Type) {
+		return d.Type
+	}
+
+	switch d.Type {
+	case DataTypeStruct:
+		for _, field := range d.Fields {
+			if name := field.Type.Gravitino200Primitive(); name != "" {
+				return name
+			}
+		}
+	case DataTypeList:
+		if d.ElementType != nil {
+			return d.ElementType.Gravitino200Primitive()
+		}
+	case DataTypeMap:
+		if d.KeyType != nil {
+			if name := d.KeyType.Gravitino200Primitive(); name != "" {
+				return name
+			}
+		}
+		if d.ValueType != nil {
+			return d.ValueType.Gravitino200Primitive()
+		}
+	case DataTypeUnion:
+		for _, member := range d.Types {
+			if name := member.Gravitino200Primitive(); name != "" {
+				return name
+			}
+		}
+	}
+
+	return ""
+}
+
+// UsesGravitino200Primitive reports whether this type, or any type nested in it,
+// is one of the primitive types that only Gravitino 2.0.0 accepts.
+func (d DataType) UsesGravitino200Primitive() bool {
+	return d.Gravitino200Primitive() != ""
+}
+
 // ExternalTypeColumnDiagnostics returns one error per column whose type uses the
 // external variant, naming the server version. serverSupportsExternalType is the
 // result of the client version probe: an empty slice is returned when the
@@ -313,6 +391,50 @@ func ExternalTypeColumnDiagnostics(columns []ColumnTFSDK, serverVersion string, 
 	return diags
 }
 
+// Gravitino200TypeColumnDiagnostics returns one error per column whose type uses
+// a Gravitino 2.0.0-only primitive (variant, null, geometry or geography,
+// including their parameterised forms), naming the server version.
+// serverSupportsGravitino200 is the result of the client version probe: an empty
+// slice is returned when the connected server accepts the types, or when the
+// probe failed and the version is unknown. It mirrors
+// ExternalTypeColumnDiagnostics, so a blocked version endpoint does not remove
+// the ability to manage such a column.
+func Gravitino200TypeColumnDiagnostics(columns []ColumnTFSDK, serverVersion string, serverSupportsGravitino200 bool) diag.Diagnostics {
+	if serverSupportsGravitino200 {
+		return nil
+	}
+
+	var diags diag.Diagnostics
+
+	server := serverVersion
+	if server == "" {
+		server = "unknown"
+	}
+
+	for i, column := range columns {
+		if column.Type.IsNull() || column.Type.IsUnknown() {
+			continue
+		}
+		dataType, err := ParseDataType(column.Type.ValueString())
+		if err != nil {
+			continue
+		}
+		name := dataType.Gravitino200Primitive()
+		if name == "" {
+			continue
+		}
+
+		diags.AddAttributeError(
+			path.Root("column").AtListIndex(i).AtName("type"),
+			"Column type requires Gravitino 2.0.0 or later",
+			fmt.Sprintf("Column %q uses the %q data type, which the connected Gravitino %s server does not accept. "+
+				"Upgrade the server to 2.0.0 or later, or use a type Gravitino understands.", column.Name.ValueString(), name, server),
+		)
+	}
+
+	return diags
+}
+
 // ParseDataType parses the Terraform representation of a column type: either a
 // Gravitino primitive type name (optionally parameterised) or a JSON object
 // describing one of the structured kinds.
@@ -340,7 +462,7 @@ func ParseDataType(value string) (DataType, error) {
 		if structuredKindName(name) {
 			return DataType{}, structuredKindAsStringError(name)
 		}
-		if !primitiveTypePattern.MatchString(name) {
+		if !validPrimitiveTypeName(name) {
 			return DataType{}, invalidPrimitiveTypeError(name)
 		}
 		return DataType{Type: name}, nil
@@ -349,7 +471,7 @@ func ParseDataType(value string) (DataType, error) {
 	if structuredKindName(trimmed) {
 		return DataType{}, structuredKindAsStringError(trimmed)
 	}
-	if !primitiveTypePattern.MatchString(trimmed) {
+	if !validPrimitiveTypeName(trimmed) {
 		return DataType{}, invalidPrimitiveTypeError(trimmed)
 	}
 	return DataType{Type: trimmed}, nil

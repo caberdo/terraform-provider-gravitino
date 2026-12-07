@@ -77,6 +77,40 @@ func TestIndexTypeRequiresGravitino131(t *testing.T) {
 			t.Errorf("IndexTypeRequiresGravitino131(%q) = true, want false", indexType)
 		}
 	}
+	// The 2.0.0 types are not 1.3.1 types: the two gates must not overlap.
+	for _, indexType := range []string{"data_skipping_ngrambfv1", "data_skipping_tokenbfv1", "data_skipping_text", "data_skipping_vector_similarity", "data_skipping_annoy", "data_skipping_usearch"} {
+		if IndexTypeRequiresGravitino131(indexType) {
+			t.Errorf("IndexTypeRequiresGravitino131(%q) = true, want false", indexType)
+		}
+	}
+}
+
+func TestIndexTypeRequiresGravitino200(t *testing.T) {
+	for _, indexType := range []string{
+		"data_skipping_ngrambfv1",
+		"DATA_SKIPPING_TOKENBFV1",
+		" data_skipping_text ",
+		"data_skipping_vector_similarity",
+		"data_skipping_annoy",
+		"data_skipping_usearch",
+	} {
+		if !IndexTypeRequiresGravitino200(indexType) {
+			t.Errorf("IndexTypeRequiresGravitino200(%q) = false, want true", indexType)
+		}
+	}
+	for _, indexType := range []string{
+		"primary_key",
+		"unique_key",
+		"PRIMARY_KEY",
+		"data_skipping_minmax",
+		"data_skipping_bloom_filter",
+		"data_skipping_set",
+		"",
+	} {
+		if IndexTypeRequiresGravitino200(indexType) {
+			t.Errorf("IndexTypeRequiresGravitino200(%q) = true, want false", indexType)
+		}
+	}
 }
 
 // TestStatisticsObjectTypesMatchSpec pins the statistics metadataObjectType

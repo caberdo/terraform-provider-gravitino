@@ -53,6 +53,7 @@ func (r *tableResource) Create(ctx context.Context, req resource.CreateRequest, 
 	})
 
 	r.Client.CheckExternalTypesSupported(plan.Columns, &resp.Diagnostics)
+	r.Client.CheckDataTypesSupported(plan.Columns, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -63,9 +64,10 @@ func (r *tableResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	// Gravitino 1.3.1 added the data-skipping index types and the index
-	// properties; a 1.3.0 server rejects them with an opaque error, so the
-	// server version is verified when the table uses either.
+	// Gravitino 1.3.1 added the first data-skipping index types and the index
+	// properties, and 2.0.0 added six more data-skipping types; an older server
+	// rejects them with an opaque error, so the server version is verified when
+	// the table uses one.
 	if err := r.Client.CheckIndexesSupported(ctx, createReq.Indexes); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("index"), "Unsupported index", err.Error())
 		return
@@ -187,6 +189,7 @@ func (r *tableResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	})
 
 	r.Client.CheckExternalTypesSupported(plan.Columns, &resp.Diagnostics)
+	r.Client.CheckDataTypesSupported(plan.Columns, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}

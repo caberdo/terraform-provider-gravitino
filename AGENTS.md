@@ -150,6 +150,16 @@ version-restricted field.
 | `POST /catalogs/{catalog}/testConnection` (`testExistingCatalogConnection`, `catalogs.yaml`) | existing-catalog variant of `gravitino_catalog_connection_test` | endpoint does not exist: explicit diagnostic | supported | supported |
 | `POST /catalogs/testConnection` (`testConnection`, `catalogs.yaml`) | proposed-configuration variant of `gravitino_catalog_connection_test` | supported | supported | supported |
 
+### Gravitino 2.0.0 additions
+
+Gravitino 2.0.0 added six data-skipping index types and the Iceberg V3 primitive types. The
+schema validators accept them; the runtime gates them on the detected server version:
+
+| Capability (Gravitino API) | Provider surface | 1.3.1 | 2.0.0 |
+|---|---|---|---|
+| `data_skipping_ngrambfv1`, `data_skipping_tokenbfv1`, `data_skipping_text`, `data_skipping_vector_similarity`, `data_skipping_annoy` and `data_skipping_usearch` (`indexes.yaml`) | `gravitino_table.index[].index_type` | rejected at create with an explicit diagnostic (an index change forces a replacement) | accepted |
+| `variant`, `null`, `geometry`, `geography` and the parameterised `geometry(srid)` / `geography(crs,algorithm)` (`datatype.yaml`) | column `type` of `gravitino_table`/`gravitino_view` | rejected at create/update with an explicit diagnostic | accepted; the server validates the parameters of the parameterised forms |
+
 ### Gravitino 2.0.0 removals
 
 Gravitino 2.0.0 selects policies through tags, so the direct-association surfaces are gone. The
@@ -183,16 +193,20 @@ Six shapes are in use:
   `ResolveServerVersion` and stays permissive when the version is unknown, matching
   `CheckMinimumVersion`.
 - `client.CheckMetadataObjectTypeSupported`, `client.CheckPolicyObjectTypesSupported` and
-  `client.CheckIndexesSupported` fail closed: they short-circuit on the 1.3.1-only values
-  (`models.ObjectTypeRequiresGravitino131`, `models.IndexTypeRequiresGravitino131`), so a value
-  that exists since 1.3.0 costs no version comparison, and they return the version-lookup error
-  when the version cannot be read, so a restricted value is never sent to a server of unknown
-  version.
-- `client.CheckExternalTypesSupported` short-circuits the same way (only columns whose type
-  actually uses `external` are gated) but stays permissive when the version is unknown
-  (`client.SupportsExternalType` is `client.AtLeast(1, 3, 1)`, which treats an unknown version as
-  current). This is deliberate: an external column is the only signal the provider has, and a
-  server whose version endpoint is blocked must not lose the ability to manage such a column.
+  `client.CheckIndexesSupported` fail closed: they short-circuit on the version-restricted values
+  (`models.ObjectTypeRequiresGravitino131`, `models.IndexTypeRequiresGravitino131`,
+  `models.IndexTypeRequiresGravitino200`), so a value that exists since 1.3.0 costs no version
+  comparison, and they return the version-lookup error when the version cannot be read, so a
+  restricted value is never sent to a server of unknown version. `CheckIndexesSupported` reports
+  the strongest requirement: a 2.0.0-only index type produces the 2.0.0 diagnostic even when the
+  same table also uses 1.3.1-only values.
+- `client.CheckExternalTypesSupported` and `client.CheckDataTypesSupported` short-circuit the same
+  way (only columns whose type actually uses `external` or a 2.0.0-only primitive are gated) but
+  stay permissive when the version is unknown (`client.SupportsExternalType` is
+  `client.AtLeast(1, 3, 1)` and `client.SupportsGravitino200DataTypes` is `client.AtLeast(2, 0, 0)`,
+  which treat an unknown version as current). This is deliberate: a column type is the only signal
+  the provider has, and a server whose version endpoint is blocked must not lose the ability to
+  manage such a column.
 - `gravitino_iceberg_rest_service` fails open on an unknown version: it logs a failed version
   lookup with `tflog.Warn`, calls the 1.3.1-only endpoint and maps that endpoint's 404 to the
   version diagnostic. When the detected version is already known to predate 1.3.1 it reports the
@@ -213,7 +227,7 @@ x.y.z" diagnostic instead of the endpoint's opaque 400.
 server MUST carry the restriction in its schema description — `Requires Gravitino >= 1.2.0` for the
 functions API, `Requires Gravitino >= 1.3.0` for views, IdP, health, the principal endpoint and
 group owners, `Requires Gravitino >= 1.3.1` for rejected values/endpoints, `Requires Gravitino >=
-2.0.0` for active roles, and `Always false on
+2.0.0` for rejected values/endpoints and for active roles, and `Always false on
 Gravitino versions before 1.3.1` for fields the older server simply omits — and MUST fail with a
 diagnostic naming the required version, never an opaque server `400`. A surface a newer release
 removed carries the removal in its schema description instead (for example `Not available on

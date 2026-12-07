@@ -146,7 +146,7 @@ terraform import gravitino_table.example my_metalake.my_catalog.my_schema.my_tab
 Required:
 
 - `name` (String) The name of the column.
-- `type` (String) The Gravitino data type of the column: a primitive type name such as "integer", "varchar(255)", "decimal(10,2)", "timestamp(3)", "byte unsigned" or "binary", or a JSON object for the structured types struct, list, map, union, unparsed and external. The external type jsonencode({type = "external", catalogString = "<catalog type>"}) requires Gravitino 1.3.1 or later.
+- `type` (String) The Gravitino data type of the column: a primitive type name such as "integer", "varchar(255)", "decimal(10,2)", "timestamp(3)", "byte unsigned" or "binary", or a JSON object for the structured types struct, list, map, union, unparsed and external. The external type jsonencode({type = "external", catalogString = "<catalog type>"}) requires Gravitino 1.3.1 or later. The primitive types "variant", "null", "geometry", "geography" and their parameterised forms "geometry(<srid>)" and "geography(<crs>,<algorithm>)" require Gravitino 2.0.0 or later; Gravitino validates their parameters.
 
 Optional:
 
@@ -172,7 +172,7 @@ Optional:
 Required:
 
 - `field_names` (List of List of String) The indexed fields, each entry holding the path segments of a field.
-- `index_type` (String) The type of the index. The data_skipping_minmax, data_skipping_bloom_filter and data_skipping_set types require Gravitino v1.3.1.
+- `index_type` (String) The type of the index. The data_skipping_minmax, data_skipping_bloom_filter and data_skipping_set types require Gravitino v1.3.1; data_skipping_ngrambfv1, data_skipping_tokenbfv1, data_skipping_text, data_skipping_vector_similarity, data_skipping_annoy and data_skipping_usearch require Gravitino v2.0.0.
 
 Optional:
 
