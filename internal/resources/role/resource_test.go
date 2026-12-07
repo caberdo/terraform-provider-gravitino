@@ -898,3 +898,179 @@ func TestRoleResource_ImportState_Invalid(t *testing.T) {
 		})
 	}
 }
+
+// TestRoleResource_Create_RejectsGravitino200ValuesBefore200 asserts the
+// privileges and securable object types that Gravitino 2.0.0 added are refused
+// with a diagnostic that names them on a 1.3.1 server, before any request that
+// would make the API answer with its opaque 400.
+func TestRoleResource_Create_RejectsGravitino200ValuesBefore200(t *testing.T) {
+	var posts int
+	r, schemaObj, _ := newResource(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch req.URL.Path {
+		case "/api/version":
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"1.3.1"}}`))
+		default:
+			posts++
+			http.NotFound(w, req)
+		}
+	}))
+
+	plan := res.RoleResourceModel{
+		ID:         types.StringNull(),
+		Metalake:   types.StringValue("ml"),
+		Name:       types.StringValue("role1"),
+		Properties: types.MapNull(types.StringType),
+		SecurableObjects: securableObjectsValue(t, []models.SecurableObject{{
+			FullName:   "domain1",
+			Type:       "DOMAIN",
+			Privileges: []models.Privilege{{Name: "MANAGE_DOMAIN", Condition: "ALLOW"}},
+		}}),
+		Audit: types.ObjectNull(res.AuditAttrTypes),
+	}
+
+	ctx := context.Background()
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaObj}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: schemaObj, Raw: rawValue(t, schemaObj, plan)}}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic")
+	}
+	first := resp.Diagnostics[0]
+	if !strings.Contains(first.Summary(), "2.0.0") {
+		t.Errorf("summary = %q, want Gravitino 2.0.0", first.Summary())
+	}
+	for _, want := range []string{"MANAGE_DOMAIN", "DOMAIN", "1.3.1"} {
+		if !strings.Contains(first.Detail(), want) {
+			t.Errorf("detail = %q, want %q", first.Detail(), want)
+		}
+	}
+	if posts != 0 {
+		t.Errorf("the role must not be created, got %d requests", posts)
+	}
+}
+
+// TestRoleResource_Create_AcceptsGravitino200Values asserts a 2.0.0 server
+// accepts the new privileges and object types end to end.
+func TestRoleResource_Create_AcceptsGravitino200Values(t *testing.T) {
+	var body string
+	var posts int
+	r, schemaObj, _ := newResource(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch req.URL.Path {
+		case "/api/version":
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"2.0.0"}}`))
+		default:
+			posts++
+			raw, _ := io.ReadAll(req.Body)
+			body = string(raw)
+			_, _ = w.Write([]byte(`{"code":0,"role":{"name":"role1","securableObjects":[{"fullName":"domain1","type":"DOMAIN","privileges":[{"name":"MANAGE_DOMAIN","condition":"ALLOW"}]},{"fullName":"ml","type":"METALAKE","privileges":[{"name":"USE_SECRETS","condition":"ALLOW"}]}]}}`))
+		}
+	}))
+
+	plan := res.RoleResourceModel{
+		ID:         types.StringNull(),
+		Metalake:   types.StringValue("ml"),
+		Name:       types.StringValue("role1"),
+		Properties: types.MapNull(types.StringType),
+		SecurableObjects: securableObjectsValue(t, []models.SecurableObject{
+			{
+				FullName:   "domain1",
+				Type:       "DOMAIN",
+				Privileges: []models.Privilege{{Name: "MANAGE_DOMAIN", Condition: "ALLOW"}},
+			},
+			{
+				FullName:   "ml",
+				Type:       "METALAKE",
+				Privileges: []models.Privilege{{Name: "USE_SECRETS", Condition: "ALLOW"}},
+			},
+		}),
+		Audit: types.ObjectNull(res.AuditAttrTypes),
+	}
+
+	ctx := context.Background()
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaObj}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: schemaObj, Raw: rawValue(t, schemaObj, plan)}}, resp)
+
+	if resp.Diagnostics.HasError() {
+		for _, diag := range resp.Diagnostics.Errors() {
+			t.Logf("diag error: %s: %s", diag.Summary(), diag.Detail())
+		}
+		t.Fatal("unexpected diagnostics errors")
+	}
+	if posts != 1 {
+		t.Fatalf("expected one create request, got %d", posts)
+	}
+	for _, want := range []string{`"MANAGE_DOMAIN"`, `"DOMAIN"`, `"USE_SECRETS"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("create body %q must contain %s", body, want)
+		}
+	}
+
+	var state res.RoleResourceModel
+	if d := resp.State.Get(ctx, &state); d.HasError() {
+		t.Fatalf("failed to read state: %v", d)
+	}
+	if got := len(state.SecurableObjects.Elements()); got != 2 {
+		t.Fatalf("expected 2 securable objects in state, got %d", got)
+	}
+}
+
+// TestRoleResource_Update_RejectsGravitino200ValuesBefore200 asserts an update
+// that introduces a 2.0.0 value is refused on 1.3.1 without sending the
+// privilege override.
+func TestRoleResource_Update_RejectsGravitino200ValuesBefore200(t *testing.T) {
+	var puts int
+	r, schemaObj, c := newResource(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch req.URL.Path {
+		case "/api/version":
+			_, _ = w.Write([]byte(`{"code":0,"version":{"version":"1.3.1"}}`))
+		default:
+			puts++
+			http.NotFound(w, req)
+		}
+	}))
+	if err := c.DetectServerVersion(context.Background()); err != nil {
+		t.Fatalf("DetectServerVersion() error = %v", err)
+	}
+
+	state := res.RoleResourceModel{
+		ID:         types.StringValue("ml.role1"),
+		Metalake:   types.StringValue("ml"),
+		Name:       types.StringValue("role1"),
+		Properties: types.MapNull(types.StringType),
+		SecurableObjects: securableObjectsValue(t, []models.SecurableObject{{
+			FullName:   "catalog1.schema1.table1",
+			Type:       "TABLE",
+			Privileges: []models.Privilege{{Name: "SELECT_TABLE", Condition: "ALLOW"}},
+		}}),
+		Audit: types.ObjectNull(res.AuditAttrTypes),
+	}
+	plan := state
+	plan.SecurableObjects = securableObjectsValue(t, []models.SecurableObject{{
+		FullName:   "domain1",
+		Type:       "DOMAIN",
+		Privileges: []models.Privilege{{Name: "USE_DOMAIN", Condition: "ALLOW"}},
+	}})
+
+	ctx := context.Background()
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: schemaObj}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: schemaObj, Raw: rawValue(t, schemaObj, plan)},
+		State: tfsdk.State{Schema: schemaObj, Raw: rawValue(t, schemaObj, state)},
+	}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version diagnostic")
+	}
+	first := resp.Diagnostics[0]
+	for _, want := range []string{"USE_DOMAIN", "DOMAIN", "1.3.1"} {
+		if !strings.Contains(first.Detail(), want) {
+			t.Errorf("detail = %q, want %q", first.Detail(), want)
+		}
+	}
+	if puts != 0 {
+		t.Errorf("the privileges must not be overridden, got %d requests", puts)
+	}
+}
