@@ -2,7 +2,7 @@
 page_title: "Gravitino Provider"
 subcategory: ""
 description: |-
-  Terraform provider for Apache Gravitino, the unified metadata lakehouse: metalakes, catalogs, schemas, tables, views, filesets, topics, functions, models, tags, policies, roles, users, groups, ownership and jobs - 25 resources and 55 data sources.
+  Terraform provider for Apache Gravitino, the unified metadata lakehouse: metalakes, catalogs, schemas, tables, views, filesets, topics, functions, models, tags, policies, roles, users, groups, ownership and jobs - 26 resources and 57 data sources.
 ---
 
 # Gravitino Provider
@@ -11,12 +11,13 @@ Terraform provider for [Apache Gravitino](https://gravitino.apache.org/), the un
 lakehouse. It speaks the Gravitino REST API directly, so metadata and access control live in the
 same Terraform state as the rest of your infrastructure.
 
-**25 resources and 55 data sources**, covering:
+**26 resources and 57 data sources**, covering:
 
 - **Metadata** - metalakes, catalogs (relational, fileset, messaging, model), schemas, tables with
   columns, partitioning and indexes, partitions, views, filesets, topics and functions
 - **ML assets** - models and model versions
-- **Governance** - tags, policies and their object associations, roles and privileges, ownership,
+- **Governance** - tags, policies and their object associations (including 2.0.0 tag-based policy
+  selection), roles and privileges, ownership,
   users and groups
 - **Jobs** - job templates and job runs
 - **Identity provider** - IDP users and groups
@@ -136,6 +137,7 @@ FAQ.
 |---|---|---|
 | `gravitino_table` index `index_type` (`data_skipping_ngrambfv1`, `data_skipping_tokenbfv1`, `data_skipping_text`, `data_skipping_vector_similarity`, `data_skipping_annoy`, `data_skipping_usearch`) | rejected at create with an explicit diagnostic | accepted |
 | `gravitino_table` / `gravitino_view` column type `variant`, `null`, `geometry`, `geography`, `geometry(<srid>)` and `geography(<crs>,<algorithm>)` | rejected at create/update with an explicit diagnostic | accepted; Gravitino validates the parameters of the parameterised forms |
+| `gravitino_tag_policy_association`, `gravitino_tag_policies` and `gravitino_policy_tags` data sources | endpoint does not exist: rejected with an explicit diagnostic | supported |
 
 ### Gravitino 2.0.0 removals
 
@@ -143,7 +145,7 @@ Gravitino 2.0.0 selects policies through tags, so the direct-association surface
 
 | Capability | 2.0.0 |
 |---|---|
-| `gravitino_policy_association` | rejected with an explicit diagnostic: use `gravitino_tag_association` |
+| `gravitino_policy_association` | rejected with an explicit diagnostic: use `gravitino_tag_policy_association` to attach a policy to a tag, with `gravitino_tag_association` to attach the tag to objects |
 | `gravitino_policy_objects` data source | rejected with an explicit diagnostic: use `gravitino_tag_objects` |
 
 The `gravitino_secrets` data source is supported from 2.0.0, which shipped the secrets API (the
