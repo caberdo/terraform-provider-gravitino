@@ -731,6 +731,75 @@ func TestViewResourceCreateRejectsExternalColumnTypeOnOlderServer(t *testing.T) 
 	}
 }
 
+// TestViewResourceCreateRejects200ColumnTypeOnOlderServer asserts the view
+// resource refuses a column type that only Gravitino 2.0.0 accepts on a 1.3.1
+// server, before the view is sent.
+func TestViewResourceCreateRejects200ColumnTypeOnOlderServer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/version" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"code":    0,
+			"version": map[string]string{"version": "1.3.1"},
+		})
+	}))
+	defer server.Close()
+
+	c, err := client.New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("client.New() error = %v", err)
+	}
+	if err := c.DetectServerVersion(context.Background()); err != nil {
+		t.Fatalf("DetectServerVersion() error = %v", err)
+	}
+
+	for _, columnType := range []string{"variant", `geography("EPSG:4326","spherical")`} {
+		t.Run(columnType, func(t *testing.T) {
+			r := resourceview.NewViewResource().(*resourceview.ViewResource)
+			r.SetClient(c)
+
+			ctx := context.Background()
+			schemaObj := viewSchema(t, r)
+			planModel := viewCreateModel()
+			planModel.Columns = []models.ColumnTFSDK{
+				{
+					Name:          types.StringValue("payload"),
+					Type:          types.StringValue(columnType),
+					Comment:       types.StringValue("payload column"),
+					Nullable:      types.BoolValue(true),
+					AutoIncrement: types.BoolValue(false),
+				},
+			}
+
+			planObj, diags := types.ObjectValueFrom(ctx, viewObjectType(t, schemaObj).AttributeTypes(), planModel)
+			if diags.HasError() {
+				t.Fatalf("failed to build plan: %v", diags)
+			}
+			tfVal, err := planObj.ToTerraformValue(ctx)
+			if err != nil {
+				t.Fatalf("failed to convert plan: %v", err)
+			}
+
+			resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaObj}}
+			r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: schemaObj, Raw: tfVal}}, resp)
+
+			if !resp.Diagnostics.HasError() {
+				t.Fatal("expected a 2.0.0 data-type diagnostic")
+			}
+			if !strings.Contains(resp.Diagnostics[0].Summary(), "2.0.0") {
+				t.Errorf("summary = %q, want the required server version", resp.Diagnostics[0].Summary())
+			}
+			if !strings.Contains(resp.Diagnostics[0].Detail(), "payload") {
+				t.Errorf("detail = %q, want the offending column", resp.Diagnostics[0].Detail())
+			}
+		})
+	}
+}
+
 func assertJSONEqual(t *testing.T, want string, got []byte) {
 	t.Helper()
 

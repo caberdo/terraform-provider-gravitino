@@ -148,7 +148,7 @@ func (r *ViewResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 							Required:    true,
 						},
 						"type": schema.StringAttribute{
-							Description: "The column data type: a Gravitino primitive such as `long` or `varchar(10)`, or a JSON object for a `struct`, `list`, `map`, `union`, `unparsed` or `external` type. The `external` type (`jsonencode({type = \"external\", catalogString = \"<catalog type>\"})`) requires Gravitino 1.3.1 or later.",
+							Description: "The column data type: a Gravitino primitive such as `long` or `varchar(10)`, or a JSON object for a `struct`, `list`, `map`, `union`, `unparsed` or `external` type. The `external` type (`jsonencode({type = \"external\", catalogString = \"<catalog type>\"})`) requires Gravitino 1.3.1 or later. The primitive types `variant`, `null`, `geometry`, `geography` and their parameterised forms `geometry(<srid>)` and `geography(<crs>,<algorithm>)` require Gravitino 2.0.0 or later; Gravitino validates their parameters.",
 							Required:    true,
 							Validators: []validator.String{
 								columnTypeValidator{},
@@ -264,6 +264,7 @@ func (r *ViewResource) Create(ctx context.Context, req resource.CreateRequest, r
 	tflog.Debug(ctx, "Creating view", map[string]interface{}{"metalake": plan.Metalake.ValueString(), "catalog": plan.Catalog.ValueString(), "schema": plan.Schema.ValueString(), "name": plan.Name.ValueString()})
 
 	r.Client.CheckExternalTypesSupported(plan.Columns, &resp.Diagnostics)
+	r.Client.CheckDataTypesSupported(plan.Columns, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}

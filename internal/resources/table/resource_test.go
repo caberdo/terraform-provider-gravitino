@@ -1573,6 +1573,214 @@ func TestTableResource_CreateSendsExternalColumnTypeOn131Server(t *testing.T) {
 	}
 }
 
+// TestTableResource_CreateRejects200IndexTypeOn131Server asserts the six index
+// types Gravitino 2.0.0 added are refused with a version diagnostic before the
+// table is sent to a 1.3.1 server, while the 1.3.1 data-skipping types keep
+// working there (TestTableResource_DataSkippingIndexRoundTrip).
+func TestTableResource_CreateRejects200IndexTypeOn131Server(t *testing.T) {
+	c, recorded := newMockServer(t, func(req recordedRequest, w http.ResponseWriter) bool {
+		if req.Method == http.MethodGet && req.Path == "/api/version" {
+			writeVersion(t, w, "1.3.1")
+			return true
+		}
+		return false
+	})
+
+	r := NewTableResource().(*tableResource)
+	r.Client = c
+
+	plan := hivePlan()
+	plan.Indexes = []models.IndexTFSDK{
+		{
+			IndexType:  types.StringValue("data_skipping_text"),
+			Name:       types.StringValue("idx_text"),
+			FieldNames: mustNestedList([][]string{{"name"}}),
+			Properties: types.MapNull(types.StringType),
+		},
+	}
+
+	schemaObj := tableSchema(t, r)
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaObj}}
+	r.Create(context.Background(), resource.CreateRequest{
+		Plan: planValue(t, schemaObj, plan),
+	}, resp)
+
+	if !resp.Diagnostics.HasError() {
+		t.Fatal("expected a version-gate diagnostic on a 1.3.1 server")
+	}
+	first := resp.Diagnostics[0]
+	if !strings.Contains(first.Summary(), "index") {
+		t.Errorf("summary = %q", first.Summary())
+	}
+	if !strings.Contains(first.Detail(), "data_skipping_text") ||
+		!strings.Contains(first.Detail(), "require Gravitino >= 2.0.0") ||
+		!strings.Contains(first.Detail(), "1.3.1") {
+		t.Errorf("detail = %q, want the index type, the required version and the detected version", first.Detail())
+	}
+
+	for _, req := range *recorded {
+		if req.Method == http.MethodPost {
+			t.Errorf("the table must not be created, got %s %s", req.Method, req.Path)
+		}
+	}
+}
+
+// TestTableResource_CreateSends200IndexTypeOn200Server asserts an index type
+// Gravitino 2.0.0 added reaches the create request of a 2.0.0 server unchanged.
+func TestTableResource_CreateSends200IndexTypeOn200Server(t *testing.T) {
+	c, recorded := newMockServer(t, func(req recordedRequest, w http.ResponseWriter) bool {
+		switch {
+		case req.Method == http.MethodGet && req.Path == "/api/version":
+			writeVersion(t, w, "2.0.0")
+			return true
+		case req.Method == http.MethodPost && req.Path == testPath:
+			writeJSON(t, w, map[string]interface{}{
+				"code":  0,
+				"table": map[string]interface{}{"name": testTable},
+			})
+			return true
+		}
+		return false
+	})
+
+	r := NewTableResource().(*tableResource)
+	r.Client = c
+
+	plan := hivePlan()
+	plan.Indexes = []models.IndexTFSDK{
+		{
+			IndexType:  types.StringValue("data_skipping_usearch"),
+			Name:       types.StringValue("idx_usearch"),
+			FieldNames: mustNestedList([][]string{{"name"}}),
+			Properties: mustMap(map[string]string{"granularity": "1"}),
+		},
+	}
+
+	schemaObj := tableSchema(t, r)
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaObj}}
+	r.Create(context.Background(), resource.CreateRequest{
+		Plan: planValue(t, schemaObj, plan),
+	}, resp)
+
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected create diagnostics on a 2.0.0 server: %v", resp.Diagnostics)
+	}
+
+	var create recordedRequest
+	for _, req := range *recorded {
+		if req.Method == http.MethodPost {
+			create = req
+		}
+	}
+	indexes, ok := create.Body["indexes"].([]interface{})
+	if !ok || len(indexes) != 1 {
+		t.Fatalf("expected one index in %v", create.Body)
+	}
+	index, _ := indexes[0].(map[string]interface{})
+	if got, _ := index["indexType"].(string); got != "data_skipping_usearch" {
+		t.Errorf("index type = %q, want data_skipping_usearch", got)
+	}
+}
+
+// TestTableResource_CreateRejects200ColumnTypeOnOlderServer asserts a column
+// type that only Gravitino 2.0.0 accepts is refused with a version diagnostic
+// before the table is sent to a 1.3.1 server.
+func TestTableResource_CreateRejects200ColumnTypeOnOlderServer(t *testing.T) {
+	for _, columnType := range []string{"variant", "null", "geometry", "geography", `geography("EPSG:4326","spherical")`} {
+		t.Run(columnType, func(t *testing.T) {
+			c, recorded := newMockServer(t, func(req recordedRequest, w http.ResponseWriter) bool {
+				if req.Method == http.MethodGet && req.Path == "/api/version" {
+					writeVersion(t, w, "1.3.1")
+					return true
+				}
+				return false
+			})
+
+			detectServerVersion(t, c)
+
+			r := NewTableResource().(*tableResource)
+			r.Client = c
+
+			schemaObj := tableSchema(t, r)
+			resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaObj}}
+			r.Create(context.Background(), resource.CreateRequest{
+				Plan: planValue(t, schemaObj, singleColumnPlan("payload", columnType)),
+			}, resp)
+
+			if !resp.Diagnostics.HasError() {
+				t.Fatal("expected a 2.0.0 data-type diagnostic")
+			}
+			first := resp.Diagnostics[0]
+			if !strings.Contains(first.Summary(), "2.0.0") {
+				t.Errorf("summary = %q, want the required server version", first.Summary())
+			}
+			if !strings.Contains(first.Detail(), "payload") || !strings.Contains(first.Detail(), "1.3.1") {
+				t.Errorf("detail = %q, want the column name and the detected server version", first.Detail())
+			}
+
+			for _, req := range *recorded {
+				if req.Method == http.MethodPost {
+					t.Errorf("the table must not be created, got %s %s", req.Method, req.Path)
+				}
+			}
+		})
+	}
+}
+
+// TestTableResource_CreateSends200ColumnTypeOn200Server asserts the 2.0.0
+// primitives, including the parameterised geography(crs,algorithm) form, reach
+// Gravitino as the bare string datatype.yaml#/PrimitiveType documents.
+func TestTableResource_CreateSends200ColumnTypeOn200Server(t *testing.T) {
+	for _, columnType := range []string{"variant", "null", "geometry", "geography", `geography("EPSG:4326","spherical")`} {
+		t.Run(columnType, func(t *testing.T) {
+			c, recorded := newMockServer(t, func(req recordedRequest, w http.ResponseWriter) bool {
+				switch {
+				case req.Method == http.MethodGet && req.Path == "/api/version":
+					writeVersion(t, w, "2.0.0")
+					return true
+				case req.Method == http.MethodPost && req.Path == testPath:
+					writeJSON(t, w, map[string]interface{}{
+						"code":  0,
+						"table": map[string]interface{}{"name": testTable},
+					})
+					return true
+				}
+				return false
+			})
+
+			detectServerVersion(t, c)
+
+			r := NewTableResource().(*tableResource)
+			r.Client = c
+
+			schemaObj := tableSchema(t, r)
+			resp := &resource.CreateResponse{State: tfsdk.State{Schema: schemaObj}}
+			r.Create(context.Background(), resource.CreateRequest{
+				Plan: planValue(t, schemaObj, singleColumnPlan("payload", columnType)),
+			}, resp)
+
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("unexpected create diagnostics on a 2.0.0 server: %v", resp.Diagnostics)
+			}
+
+			var create recordedRequest
+			for _, req := range *recorded {
+				if req.Method == http.MethodPost {
+					create = req
+				}
+			}
+			columns, ok := create.Body["columns"].([]interface{})
+			if !ok || len(columns) != 1 {
+				t.Fatalf("expected one column in %v", create.Body)
+			}
+			column, _ := columns[0].(map[string]interface{})
+			if got, _ := column["type"].(string); got != columnType {
+				t.Errorf("column type = %#v, want %q", column["type"], columnType)
+			}
+		})
+	}
+}
+
 // TestTableResourceModelsMatchSchema keeps the slice model, the framework
 // boundary model and every nested schema object in lockstep with the schema: an
 // attribute added to one but not the other is a silent plan/state miss.
