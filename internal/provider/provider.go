@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
@@ -36,6 +37,7 @@ import (
 	dstopic "github.com/gravitino/terraform-provider-gravitino/internal/datasources/topic"
 	dsuser "github.com/gravitino/terraform-provider-gravitino/internal/datasources/user"
 	dsview "github.com/gravitino/terraform-provider-gravitino/internal/datasources/view"
+	"github.com/gravitino/terraform-provider-gravitino/internal/models"
 	rscatalog "github.com/gravitino/terraform-provider-gravitino/internal/resources/catalog"
 	rsfileset "github.com/gravitino/terraform-provider-gravitino/internal/resources/fileset"
 	rsfunction "github.com/gravitino/terraform-provider-gravitino/internal/resources/function"
@@ -59,6 +61,7 @@ import (
 	rsuser "github.com/gravitino/terraform-provider-gravitino/internal/resources/user"
 	rsview "github.com/gravitino/terraform-provider-gravitino/internal/resources/view"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -80,6 +83,10 @@ type GravitinoProviderModel struct {
 	URI     types.String `tfsdk:"uri"`
 	Auth    types.String `tfsdk:"auth"`
 	Timeout types.String `tfsdk:"timeout"`
+
+	// ActiveRoles narrows every request to the listed Gravitino roles
+	// (X-Gravitino-Active-Roles, Gravitino >= 2.0.0).
+	ActiveRoles types.Set `tfsdk:"active_roles"`
 
 	// Simple / Basic
 	Username types.String `tfsdk:"username"`
@@ -131,6 +138,26 @@ func (p *GravitinoProvider) Schema(_ context.Context, _ provider.SchemaRequest, 
 				Description: "HTTP request timeout as a Go duration string, for example `30s` or `2m`. " +
 					"Defaults to `30s`. Can also be set via GRAVITINO_TIMEOUT environment variable.",
 				Validators: []validator.String{durationValidator{}},
+			},
+			"active_roles": schema.SetAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				Description: "Roles to activate on every Gravitino API request, sent as the " +
+					"`X-Gravitino-Active-Roles` header. The server evaluates each request against the " +
+					"union of just these roles instead of every role the caller holds, which narrows but " +
+					"never widens access; a `DENY` carried by any role still applies. Role names are " +
+					"matched exactly and percent-encoded as they are sent, so non-ASCII names, commas " +
+					"and a literal `%` are supported. The keyword `ALL` activates every role and `NONE` " +
+					"activates none; an unset or empty set sends no header, which the server reads as " +
+					"`ALL`. Requires Gravitino >= 2.0.0; configuring it against an older server is a " +
+					"configure-time error. This is a per-provider setting: Terraform has no per-resource " +
+					"argument for it, so declare a second `provider \"gravitino\"` block with `alias` and " +
+					"select it from a resource with `provider = gravitino.<alias>` to vary the active " +
+					"roles per resource. Can also be set via the comma-separated GRAVITINO_ACTIVE_ROLES " +
+					"environment variable.",
+				Validators: []validator.Set{
+					setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1)),
+				},
 			},
 			"username": schema.StringAttribute{
 				Optional:    true,
@@ -215,6 +242,15 @@ func (p *GravitinoProvider) Configure(ctx context.Context, req provider.Configur
 	}
 
 	authMethod := readConfigString(config.Auth, "GRAVITINO_AUTH")
+	activeRoles, err := resolveActiveRoles(ctx, config.ActiveRoles)
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("active_roles"),
+			"Invalid active_roles",
+			err.Error(),
+		)
+		return
+	}
 	username := readConfigString(config.Username, "GRAVITINO_USERNAME")
 	password := readConfigString(config.Password, "GRAVITINO_PASSWORD")
 	oauthToken := readConfigString(config.OAuthToken, "GRAVITINO_OAUTH_TOKEN")
@@ -255,7 +291,15 @@ func (p *GravitinoProvider) Configure(ctx context.Context, req provider.Configur
 		return
 	}
 
-	c, err := client.New(uri, ap, client.WithTimeout(timeout), client.WithUserAgent(p.version))
+	opts := []client.Option{client.WithTimeout(timeout), client.WithUserAgent(p.version)}
+	if len(activeRoles) > 0 {
+		// The header value is built once here and reused by every request; a
+		// second provider block (an alias) is the only way to vary it per
+		// resource.
+		opts = append(opts, client.WithActiveRoles(activeRoles))
+	}
+
+	c, err := client.New(uri, ap, opts...)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create client", err.Error())
 		return
@@ -276,8 +320,67 @@ func (p *GravitinoProvider) Configure(ctx context.Context, req provider.Configur
 		})
 	}
 
+	// Active roles are a 2.0.0 addition. Resolve the version rather than trusting
+	// a failed probe: silently dropping the header on an older server would make
+	// a narrowing configuration look effective while it is not.
+	if len(activeRoles) > 0 {
+		if err := checkActiveRolesSupported(ctx, c); err != nil {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("active_roles"),
+				"Requires Gravitino >= 2.0.0",
+				err.Error(),
+			)
+			return
+		}
+		tflog.Debug(ctx, "Sending active roles on every Gravitino API request", map[string]interface{}{
+			"roles": len(activeRoles),
+		})
+	}
+
 	resp.DataSourceData = c
 	resp.ResourceData = c
+}
+
+// checkActiveRolesSupported fails closed when the server cannot be proven to be
+// Gravitino 2.0.0 or newer: the X-Gravitino-Active-Roles header only changes
+// authorization decisions from that release on, and a server of unknown version
+// must not be assumed to honour a narrowing the operator asked for.
+func checkActiveRolesSupported(ctx context.Context, c *client.Client) error {
+	version, err := c.ResolveServerVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify that the server supports active_roles: %w", err)
+	}
+	if !models.ServerVersionAtLeast(version, 2, 0, 0) {
+		return fmt.Errorf("active_roles sends the %s header, which Gravitino added in 2.0.0, "+
+			"but the server reports version %q. Remove active_roles or upgrade the server",
+			client.ActiveRolesHeader, version)
+	}
+	return nil
+}
+
+// resolveActiveRoles reads the active_roles set, falling back to the
+// comma-separated GRAVITINO_ACTIVE_ROLES environment variable. Blank entries
+// are dropped: an empty set means "send no header", not "send an empty name".
+func resolveActiveRoles(ctx context.Context, value types.Set) ([]string, error) {
+	if !value.IsNull() && !value.IsUnknown() {
+		var roles []string
+		if diags := value.ElementsAs(ctx, &roles, false); diags.HasError() {
+			return nil, fmt.Errorf("cannot read the configured roles: %v", diags)
+		}
+		return compactRoles(roles), nil
+	}
+
+	return compactRoles(strings.Split(os.Getenv("GRAVITINO_ACTIVE_ROLES"), ",")), nil
+}
+
+func compactRoles(roles []string) []string {
+	compacted := make([]string, 0, len(roles))
+	for _, role := range roles {
+		if role = strings.TrimSpace(role); role != "" {
+			compacted = append(compacted, role)
+		}
+	}
+	return compacted
 }
 
 func readConfigString(val types.String, envVar string) string {
@@ -355,7 +458,11 @@ func NewClientFromEnv(uri string) (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return client.New(uri, ap, client.WithTimeout(timeout))
+	opts := []client.Option{client.WithTimeout(timeout)}
+	if roles := compactRoles(strings.Split(os.Getenv("GRAVITINO_ACTIVE_ROLES"), ",")); len(roles) > 0 {
+		opts = append(opts, client.WithActiveRoles(roles))
+	}
+	return client.New(uri, ap, opts...)
 }
 
 func envBool(name string) bool {

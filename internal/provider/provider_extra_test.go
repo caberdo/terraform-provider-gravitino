@@ -31,7 +31,7 @@ func unsetProviderEnv(t *testing.T) {
 		"GRAVITINO_OAUTH_TOKEN", "GRAVITINO_OAUTH_CLIENT_ID", "GRAVITINO_OAUTH_CLIENT_SECRET",
 		"GRAVITINO_OAUTH_SERVER_URI", "GRAVITINO_OAUTH_TOKEN_PATH", "GRAVITINO_OAUTH_SCOPE",
 		"GRAVITINO_KERBEROS_PRINCIPAL", "GRAVITINO_KERBEROS_KEYTAB",
-		"GRAVITINO_KERBEROS_USE_TICKET_CACHE",
+		"GRAVITINO_KERBEROS_USE_TICKET_CACHE", "GRAVITINO_ACTIVE_ROLES",
 	} {
 		t.Setenv(name, "")
 	}
@@ -67,6 +67,7 @@ func emptyProviderModel() GravitinoProviderModel {
 		URI:                    types.StringNull(),
 		Auth:                   types.StringNull(),
 		Timeout:                types.StringNull(),
+		ActiveRoles:            types.SetNull(types.StringType),
 		Username:               types.StringNull(),
 		Password:               types.StringNull(),
 		OAuthToken:             types.StringNull(),
@@ -112,7 +113,7 @@ func TestProvider_Schema(t *testing.T) {
 	s := providerSchema(t, New("test")())
 
 	for _, name := range []string{
-		"uri", "auth", "timeout", "username", "password", "oauth_token", "oauth_client_id",
+		"uri", "auth", "timeout", "active_roles", "username", "password", "oauth_token", "oauth_client_id",
 		"oauth_client_secret", "oauth_server_uri", "oauth_token_path", "oauth_scope",
 		"kerberos_principal", "kerberos_keytab", "kerberos_use_ticket_cache",
 	} {

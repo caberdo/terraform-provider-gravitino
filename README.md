@@ -276,6 +276,7 @@ variable, and the environment wins when both are set.
 |-----------|------|-------------|-------------|
 | `uri` | `string` | `GRAVITINO_URI` | Gravitino server URI |
 | `auth` | `string` | `GRAVITINO_AUTH` | Auth method: `none`, `simple`, `basic`, `oauth`, or `kerberos` |
+| `active_roles` | `set(string)` | `GRAVITINO_ACTIVE_ROLES` (comma-separated) | Roles to activate on every request via `X-Gravitino-Active-Roles`; requires Gravitino 2.0.0 or newer. Per-provider: use an aliased provider block to vary it per resource |
 | `username` | `string` | `GRAVITINO_USERNAME` | Username (simple/basic auth) |
 | `password` | `string` (sensitive) | `GRAVITINO_PASSWORD` | Password (basic auth) |
 | `oauth_token` | `string` (sensitive) | `GRAVITINO_OAUTH_TOKEN` | Static OAuth2 bearer token |
