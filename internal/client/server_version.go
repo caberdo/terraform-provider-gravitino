@@ -13,12 +13,12 @@ import (
 //
 // The probe is best effort: Configure logs a failure and continues with an
 // unknown version. The two kinds of gate then diverge. The permissive gates
-// (AtLeast / SupportsExternalType) treat an unknown version as supported, so a
-// failed probe cannot reject a configuration the server would accept. The
-// fail-closed gates (CheckMetadataObjectTypeSupported, CheckPolicyObjectTypes
-// Supported, CheckIndexesSupported) re-probe through ResolveServerVersion and
-// return an error when the version is still unknown, so a restricted value is
-// never sent to a server of unknown version.
+// (AtLeast / SupportsExternalType / SupportsGravitino200DataTypes) treat an
+// unknown version as supported, so a failed probe cannot reject a configuration
+// the server would accept. The fail-closed gates (CheckMetadataObjectTypeSupported,
+// CheckPolicyObjectTypesSupported, CheckIndexesSupported) re-probe through
+// ResolveServerVersion and return an error when the version is still unknown, so
+// a restricted value is never sent to a server of unknown version.
 func (c *Client) DetectServerVersion(ctx context.Context) error {
 	resp, err := c.GetVersion(ctx)
 	if err != nil {
@@ -62,6 +62,13 @@ func (c *Client) SupportsExternalType() bool {
 	return c.AtLeast(1, 3, 1)
 }
 
+// SupportsGravitino200DataTypes reports whether the server accepts the primitive
+// data types that Gravitino 2.0.0 added: variant, null, geometry and geography,
+// including the parameterised geometry(srid) and geography(crs,algorithm) forms.
+func (c *Client) SupportsGravitino200DataTypes() bool {
+	return c.AtLeast(2, 0, 0)
+}
+
 // ResolveServerVersion returns the version detected by DetectServerVersion at
 // provider.Configure, or probes GET /api/version (and remembers the result) when
 // no version is known yet, e.g. in a unit test that builds a client directly.
@@ -93,6 +100,15 @@ func (c *Client) ResolveServerVersion(ctx context.Context) (string, error) {
 // permissive.
 func (c *Client) CheckExternalTypesSupported(columns []models.ColumnTFSDK, diags *diag.Diagnostics) {
 	diags.Append(models.ExternalTypeColumnDiagnostics(columns, c.ServerVersion(), c.SupportsExternalType())...)
+}
+
+// CheckDataTypesSupported appends one diagnostic per column whose type uses a
+// primitive that Gravitino 2.0.0 introduced (variant, null, geometry or
+// geography) when the connected server is older, so the request fails with an
+// explicit version diagnostic instead of the server's opaque 400. An undetected
+// server version stays permissive, matching CheckExternalTypesSupported.
+func (c *Client) CheckDataTypesSupported(columns []models.ColumnTFSDK, diags *diag.Diagnostics) {
+	diags.Append(models.Gravitino200TypeColumnDiagnostics(columns, c.ServerVersion(), c.SupportsGravitino200DataTypes())...)
 }
 
 // CheckFunctionExternalTypesSupported appends one diagnostic per function data

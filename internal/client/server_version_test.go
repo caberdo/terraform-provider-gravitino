@@ -7,6 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gravitino/terraform-provider-gravitino/internal/models"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 func versionServer(t *testing.T, version string) *httptest.Server {
@@ -77,6 +82,25 @@ func TestDetectServerVersion(t *testing.T) {
 	if c.SupportsExternalType() {
 		t.Error("SupportsExternalType() = true, want false on 1.3.0")
 	}
+	if c.SupportsGravitino200DataTypes() {
+		t.Error("SupportsGravitino200DataTypes() = true, want false on 1.3.0")
+	}
+}
+
+func TestDetectServerVersionEnablesGravitino200DataTypes(t *testing.T) {
+	server := versionServer(t, "2.0.0")
+
+	c, err := New(server.URL, nil)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := c.DetectServerVersion(context.Background()); err != nil {
+		t.Fatalf("DetectServerVersion() error = %v", err)
+	}
+
+	if !c.SupportsGravitino200DataTypes() {
+		t.Error("SupportsGravitino200DataTypes() = false, want true on 2.0.0")
+	}
 }
 
 func TestDetectServerVersionEnablesExternalTypeOn131(t *testing.T) {
@@ -121,8 +145,49 @@ func TestVersionGatesArePermissiveWhenDetectionFails(t *testing.T) {
 	if !c.SupportsExternalType() {
 		t.Error("SupportsExternalType() = false, want true when the version is unknown")
 	}
+	if !c.SupportsGravitino200DataTypes() {
+		t.Error("SupportsGravitino200DataTypes() = false, want true when the version is unknown")
+	}
 	if !c.AtLeast(99, 0, 0) {
 		t.Error("AtLeast(99, 0, 0) = false, want true when the version is unknown")
+	}
+}
+
+// TestCheckDataTypesSupported covers the 2.0.0 data-type gate at the client
+// boundary: a column type that only 2.0.0 accepts is rejected on an older
+// server and accepted when the server reports 2.0.0.
+func TestCheckDataTypesSupported(t *testing.T) {
+	columns := []models.ColumnTFSDK{
+		{Name: types.StringValue("payload"), Type: types.StringValue("variant")},
+	}
+
+	for _, tt := range []struct {
+		version    string
+		wantReject bool
+	}{
+		{version: "1.3.1", wantReject: true},
+		{version: "2.0.0", wantReject: false},
+	} {
+		t.Run(tt.version, func(t *testing.T) {
+			server := versionServer(t, tt.version)
+			c, err := New(server.URL, nil)
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			if err := c.DetectServerVersion(context.Background()); err != nil {
+				t.Fatalf("DetectServerVersion() error = %v", err)
+			}
+
+			var diags diag.Diagnostics
+			c.CheckDataTypesSupported(columns, &diags)
+
+			if got := diags.HasError(); got != tt.wantReject {
+				t.Fatalf("CheckDataTypesSupported() diagnostics = %v, want error = %v", diags, tt.wantReject)
+			}
+			if tt.wantReject && !strings.Contains(diags[0].Detail(), tt.version) {
+				t.Errorf("detail = %q, want the detected server version", diags[0].Detail())
+			}
+		})
 	}
 }
 

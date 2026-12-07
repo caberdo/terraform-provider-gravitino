@@ -139,50 +139,75 @@ func (c *Client) CheckPolicyObjectTypesSupported(ctx context.Context, objectType
 	return nil
 }
 
-// CheckIndexesSupported returns an error when an index uses one of the
-// indexes.yaml#/IndexSpec additions of Gravitino 1.3.1 (a data_skipping_* index
-// type, or custom index properties) and the server reports an older version.
-// A 1.3.0 server rejects both with an opaque error, so the provider verifies
-// the server version first.
+// CheckIndexesSupported returns an error when an index uses an
+// indexes.yaml#/IndexSpec addition of a later Gravitino release and the server
+// reports an older version. Gravitino 1.3.1 added the first data_skipping_* index
+// types and the optional index `properties`; 2.0.0 added six more data-skipping
+// types. An older server rejects them with an opaque error, so the provider
+// verifies the server version first.
+//
+// The 2.0.0-only types are checked first: a diagnostic naming 2.0.0 covers a
+// 1.3.0 server as well, and the 1.3.1 message stays exactly as it was for a
+// configuration that uses only 1.3.1 values.
 //
 // The version detected at provider.Configure is used when it is known, so the
 // check normally costs no request of its own.
 func (c *Client) CheckIndexesSupported(ctx context.Context, indexes []models.Index) error {
-	restricted := make([]string, 0, len(indexes))
+	requires200 := make([]string, 0, len(indexes))
+	requires131 := make([]string, 0, len(indexes))
 	hasProperties := false
 	for _, index := range indexes {
-		if models.IndexTypeRequiresGravitino131(index.IndexType) {
-			restricted = append(restricted, strings.ToLower(strings.TrimSpace(index.IndexType)))
+		switch {
+		case models.IndexTypeRequiresGravitino200(index.IndexType):
+			requires200 = append(requires200, strings.ToLower(strings.TrimSpace(index.IndexType)))
+		case models.IndexTypeRequiresGravitino131(index.IndexType):
+			requires131 = append(requires131, strings.ToLower(strings.TrimSpace(index.IndexType)))
 		}
 		if len(index.Properties) > 0 {
 			hasProperties = true
 		}
 	}
-	if len(restricted) == 0 && !hasProperties {
+	if len(requires200) == 0 && len(requires131) == 0 && !hasProperties {
 		return nil
 	}
 
 	// The indexes come from a Terraform block list, which has an order, but the
 	// types are sorted anyway so the diagnostic is stable when the same type
 	// appears more than once.
-	sort.Strings(restricted)
-
-	feature := "the index properties"
-	switch {
-	case len(restricted) > 0 && hasProperties:
-		feature = fmt.Sprintf("index type(s) %s and the index properties", strings.Join(restricted, ", "))
-	case len(restricted) > 0:
-		feature = fmt.Sprintf("index type(s) %s", strings.Join(restricted, ", "))
-	}
+	sort.Strings(requires200)
+	sort.Strings(requires131)
 
 	version, err := c.ResolveServerVersion(ctx)
 	if err != nil {
-		return fmt.Errorf("cannot verify that %s are supported by the server: %w", feature, err)
+		all := append(append([]string{}, requires131...), requires200...)
+		sort.Strings(all)
+		return fmt.Errorf("cannot verify that %s are supported by the server: %w",
+			indexRestrictionFeature(all, hasProperties), err)
 	}
 
-	if !models.ServerVersionAtLeast(version, 1, 3, 1) {
-		return fmt.Errorf("%s require Gravitino >= 1.3.1, but the server reports version %q",
-			feature, version)
+	if len(requires200) > 0 && !models.ServerVersionAtLeast(version, 2, 0, 0) {
+		return fmt.Errorf("index type(s) %s require Gravitino >= 2.0.0, but the server reports version %q",
+			strings.Join(requires200, ", "), version)
+	}
+
+	if len(requires131) > 0 || hasProperties {
+		if !models.ServerVersionAtLeast(version, 1, 3, 1) {
+			return fmt.Errorf("%s require Gravitino >= 1.3.1, but the server reports version %q",
+				indexRestrictionFeature(requires131, hasProperties), version)
+		}
 	}
 	return nil
+}
+
+// indexRestrictionFeature names the restricted index types and properties in a
+// diagnostic, e.g. "index type(s) data_skipping_set and the index properties".
+func indexRestrictionFeature(indexTypes []string, hasProperties bool) string {
+	switch {
+	case len(indexTypes) > 0 && hasProperties:
+		return fmt.Sprintf("index type(s) %s and the index properties", strings.Join(indexTypes, ", "))
+	case len(indexTypes) > 0:
+		return fmt.Sprintf("index type(s) %s", strings.Join(indexTypes, ", "))
+	default:
+		return "the index properties"
+	}
 }

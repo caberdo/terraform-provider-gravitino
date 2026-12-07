@@ -19,6 +19,7 @@ func TestCheckIndexesSupported(t *testing.T) {
 	tests := []struct {
 		name        string
 		server      string
+		probeFails  bool
 		indexes     []models.Index
 		wantErr     string
 		wantVersion bool
@@ -64,6 +65,60 @@ func TestCheckIndexesSupported(t *testing.T) {
 			server:      "1.3.0",
 			wantVersion: false,
 		},
+		{
+			name:        "1.3.1 rejects a 2.0.0 index type",
+			server:      "1.3.1",
+			indexes:     []models.Index{{IndexType: "data_skipping_text", FieldNames: [][]string{{"payload"}}}},
+			wantErr:     `index type(s) data_skipping_text require Gravitino >= 2.0.0, but the server reports version "1.3.1"`,
+			wantVersion: true,
+		},
+		{
+			name:   "1.3.1 rejects every 2.0.0 index type, sorted",
+			server: "1.3.1",
+			indexes: []models.Index{
+				{IndexType: "DATA_SKIPPING_USEARCH"},
+				{IndexType: "data_skipping_annoy"},
+				{IndexType: "data_skipping_vector_similarity"},
+			},
+			wantErr:     `index type(s) data_skipping_annoy, data_skipping_usearch, data_skipping_vector_similarity require Gravitino >= 2.0.0`,
+			wantVersion: true,
+		},
+		{
+			name:        "2.0.0 accepts a 2.0.0 index type",
+			server:      "2.0.0",
+			indexes:     []models.Index{{IndexType: "data_skipping_text", FieldNames: [][]string{{"payload"}}}},
+			wantVersion: true,
+		},
+		{
+			name:   "2.0.0 accepts the 1.3.1 values too",
+			server: "2.0.0",
+			indexes: []models.Index{
+				{IndexType: "data_skipping_set", Properties: map[string]string{"granularity": "1"}},
+				{IndexType: "data_skipping_usearch"},
+			},
+			wantVersion: true,
+		},
+		{
+			name:        "1.3.0 reports the strongest requirement",
+			server:      "1.3.0",
+			indexes:     []models.Index{{IndexType: "data_skipping_minmax"}, {IndexType: "data_skipping_ngrambfv1", Properties: map[string]string{"granularity": "1"}}},
+			wantErr:     `index type(s) data_skipping_ngrambfv1 require Gravitino >= 2.0.0, but the server reports version "1.3.0"`,
+			wantVersion: true,
+		},
+		{
+			name:        "a failed version probe fails closed for a 2.0.0 index type",
+			probeFails:  true,
+			indexes:     []models.Index{{IndexType: "data_skipping_tokenbfv1"}},
+			wantErr:     `cannot verify that index type(s) data_skipping_tokenbfv1 are supported by the server`,
+			wantVersion: true,
+		},
+		{
+			name:        "an unparsable version fails closed for a 2.0.0 index type",
+			server:      "not-a-version",
+			indexes:     []models.Index{{IndexType: "data_skipping_tokenbfv1"}},
+			wantErr:     `require Gravitino >= 2.0.0, but the server reports version "not-a-version"`,
+			wantVersion: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -74,6 +129,10 @@ func TestCheckIndexesSupported(t *testing.T) {
 					t.Errorf("unexpected path %q", r.URL.Path)
 				}
 				versionCalls++
+				if tt.probeFails {
+					http.NotFound(w, r)
+					return
+				}
 				w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
 				fmt.Fprintf(w, `{"code":0,"version":{"version":%q,"compileDate":"2026-01-01","gitCommit":"abc"}}`, tt.server)
 			}))
