@@ -138,3 +138,76 @@ resource "gravitino_catalog" "this" {
 		t.Fatalf("expected PATCH inUse false/true/false, got %v", inUseValues)
 	}
 }
+
+// TestAccCatalogResource_KeepsMaskedAndOmittedProperties drives the Gravitino
+// 2.0.0 response shape through Terraform Core: the server omits a configured
+// property and masks another (a hidden credential). Before the fix the applied
+// state carried "******", so Terraform failed with "inconsistent values for
+// sensitive attribute"; after it the configured values survive and the implicit
+// post-apply plan check proves there is no perpetual diff.
+func TestAccCatalogResource_KeepsMaskedAndOmittedProperties(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/metalakes/masked_ml/catalogs":
+			json.NewEncoder(w).Encode(models.CatalogResponse{
+				Code: 0,
+				Catalog: models.Catalog{
+					Name:     "masked_cat",
+					Type:     "fileset",
+					Provider: "fileset",
+					Properties: map[string]string{
+						"s3-access-key-id":     "******",
+						"credential-providers": "s3-secret-key",
+						"in-use":               "true",
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/metalakes/masked_ml/catalogs/masked_cat":
+			json.NewEncoder(w).Encode(models.CatalogResponse{
+				Code: 0,
+				Catalog: models.Catalog{
+					Name:     "masked_cat",
+					Type:     "fileset",
+					Provider: "fileset",
+					Properties: map[string]string{
+						"s3-access-key-id":     "******",
+						"credential-providers": "s3-secret-key",
+						"in-use":               "true",
+					},
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/metalakes/masked_ml/catalogs/masked_cat":
+			json.NewEncoder(w).Encode(models.DropResponse{Code: 0, Dropped: true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("GRAVITINO_URI", server.URL)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: `
+resource "gravitino_catalog" "this" {
+  metalake         = "masked_ml"
+  name             = "masked_cat"
+  type             = "fileset"
+  catalog_provider = "fileset"
+  properties = {
+    "s3-access-key-id" = "AKIA_TEST"
+    "env"              = "dev"
+  }
+}
+`,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("gravitino_catalog.this", "properties.%", "2"),
+					resource.TestCheckResourceAttr("gravitino_catalog.this", "properties.s3-access-key-id", "AKIA_TEST"),
+					resource.TestCheckResourceAttr("gravitino_catalog.this", "properties.env", "dev"),
+				),
+			},
+		},
+	})
+}

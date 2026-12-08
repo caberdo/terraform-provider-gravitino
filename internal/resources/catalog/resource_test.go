@@ -363,6 +363,96 @@ func TestCatalogResource_Create(t *testing.T) {
 	}
 }
 
+// TestCatalogResource_KeepsMaskedAndOmittedProperties covers the Gravitino
+// 2.0.0 response shape: reserved and hidden properties are omitted from the API
+// response and other hidden values are masked as "******". The configured value
+// must stay in state (the mask must never be written, and an omitted key must
+// not be dropped) with one warning naming the keys the server did not return.
+func TestCatalogResource_KeepsMaskedAndOmittedProperties(t *testing.T) {
+	ctx := context.Background()
+	s := catalogSchema(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		fmt.Fprint(w, `{"code":0,"catalog":{"name":"my_hive_catalog","type":"relational","provider":"hive","properties":{"s3-access-key-id":"******","in-use":"true"}}}`)
+	}))
+	defer server.Close()
+
+	c, _ := client.New(server.URL, nil)
+	r := res.New()
+	r.(*res.CatalogResource).SetClient(c)
+
+	plan := baseModel()
+	plan.Properties = types.MapValueMust(types.StringType, map[string]attr.Value{
+		"s3-access-key-id": types.StringValue("AKIA_TEST"),
+		"region":           types.StringValue("eu"),
+	})
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s}}
+	r.Create(ctx, resource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: tfValue(t, ctx, s, plan)}}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+
+	var state res.CatalogResourceModel
+	if diags := resp.State.Get(ctx, &state); diags.HasError() {
+		t.Fatalf("failed to read state: %v", diags)
+	}
+	if got := state.Properties.Elements()["s3-access-key-id"].(types.String).ValueString(); got != "AKIA_TEST" {
+		t.Fatalf("the masked server value must not replace the configured one, got %q", got)
+	}
+	if got := state.Properties.Elements()["region"].(types.String).ValueString(); got != "eu" {
+		t.Fatalf("an omitted configured property must be kept, got %q", got)
+	}
+	if _, ok := state.Properties.Elements()["in-use"]; ok {
+		t.Fatal("the reserved 'in-use' key must not leak into state")
+	}
+
+	warnings := resp.Diagnostics.Warnings()
+	if len(warnings) != 1 {
+		t.Fatalf("expected exactly one warning, got %d: %v", len(warnings), warnings)
+	}
+	for _, key := range []string{"s3-access-key-id", "region"} {
+		if !strings.Contains(warnings[0].Detail(), key) {
+			t.Fatalf("warning detail %q must name %q", warnings[0].Detail(), key)
+		}
+	}
+}
+
+// TestCatalogResource_UpdateWithoutChangesDoesNotWarn: when nothing changes the
+// provider sends no request and has no server response to compare with; the
+// missing-response path must not report every configured property as omitted.
+func TestCatalogResource_UpdateWithoutChangesDoesNotWarn(t *testing.T) {
+	ctx := context.Background()
+	s := catalogSchema(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("no request expected, got %s %s", r.Method, r.URL.Path)
+	}))
+	defer server.Close()
+
+	c, _ := client.New(server.URL, nil)
+	r := res.New()
+	r.(*res.CatalogResource).SetClient(c)
+
+	state := baseModel()
+	state.ID = types.StringValue("my_test_metalake.my_hive_catalog")
+	state.Properties = types.MapValueMust(types.StringType, map[string]attr.Value{"key1": types.StringValue("value1")})
+	plan := state
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s}}
+	r.Update(ctx, resource.UpdateRequest{
+		Plan:  tfsdk.Plan{Schema: s, Raw: tfValue(t, ctx, s, plan)},
+		State: tfsdk.State{Schema: s, Raw: tfValue(t, ctx, s, state)},
+	}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+	}
+	if warnings := resp.Diagnostics.Warnings(); len(warnings) != 0 {
+		t.Fatalf("a no-op update must not warn, got %v", warnings)
+	}
+}
+
 // TestCatalogResource_CreateWithInUseFalse: a configured in_use=false is
 // applied with PATCH {"inUse": false} after the create, because the create
 // request has no inUse field.
