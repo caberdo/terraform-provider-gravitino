@@ -131,7 +131,7 @@ func (r *FilesetResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Optional:    true,
 				Computed:    true,
 				ElementType: types.StringType,
-				Description: "A map of key-value properties for the fileset. Adding, changing and removing entries is applied in place.",
+				Description: "A map of key-value properties for the fileset. Adding, changing and removing entries is applied in place. Gravitino 2.0.0 omits reserved and hidden properties from API responses and masks other hidden property values as '******'; the provider keeps the configured value in state and emits a warning naming the keys the server did not return.",
 				PlanModifiers: []planmodifier.Map{
 					mapplanmodifier.UseStateForUnknown(),
 				},
@@ -528,17 +528,23 @@ func serverProperties(props map[string]string) map[string]string {
 		if _, managed := serverManagedProperties[k]; managed {
 			continue
 		}
+		if tfutil.IsMaskedPropertyValue(v) {
+			continue
+		}
 		out[k] = v
 	}
 	return out
 }
 
 // projectProperties returns the values of `current` (the configured key set) with
-// the value the server reports for each key that it also reports.
+// the value the server reports for each key that it also reports. A key whose
+// reported value is Gravitino's mask placeholder is not echoed back, so the
+// configured value is kept and a warning names it: storing the mask would make
+// the next plan diff against the configuration.
 func projectProperties(ctx context.Context, current types.Map, server map[string]string, diags *diag.Diagnostics) types.Map {
 	out := make(map[string]string)
 	for k, v := range current.Elements() {
-		if serverValue, ok := server[k]; ok {
+		if serverValue, ok := server[k]; ok && !tfutil.IsMaskedPropertyValue(serverValue) {
 			out[k] = serverValue
 			continue
 		}
@@ -546,6 +552,13 @@ func projectProperties(ctx context.Context, current types.Map, server map[string
 			out[k] = s.ValueString()
 		}
 	}
+	configured := make(map[string]string, len(current.Elements()))
+	for k, v := range current.Elements() {
+		if s, ok := v.(types.String); ok && !s.IsUnknown() {
+			configured[k] = s.ValueString()
+		}
+	}
+	tfutil.AppendUnexposedPropertyWarning(diags, path.Root("properties"), "fileset", configured, server)
 	value, d := types.MapValueFrom(ctx, types.StringType, out)
 	diags.Append(d...)
 	return value

@@ -8,6 +8,7 @@ import (
 	"github.com/gravitino/terraform-provider-gravitino/internal/client"
 	"github.com/gravitino/terraform-provider-gravitino/internal/models"
 	"github.com/gravitino/terraform-provider-gravitino/internal/providerbase"
+	"github.com/gravitino/terraform-provider-gravitino/internal/tfutil"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -139,7 +140,7 @@ func (r *CatalogResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Computed:    true,
 				Sensitive:   true,
 				ElementType: types.StringType,
-				Description: "A map of key-value properties for the catalog. May contain credentials (for example JDBC passwords or S3 keys), therefore it is marked sensitive. The reserved 'in-use' key is managed by Gravitino (PATCH .../catalogs/{name}) and cannot be configured here.",
+				Description: "A map of key-value properties for the catalog. May contain credentials (for example JDBC passwords or S3 keys), therefore it is marked sensitive. The reserved 'in-use' key is managed by Gravitino (PATCH .../catalogs/{name}) and cannot be configured here. Gravitino 2.0.0 omits reserved and hidden properties from API responses and masks other hidden property values as '******'; the provider keeps the configured value in state and emits a warning naming the keys the server did not return.",
 				Validators: []validator.Map{
 					mapvalidator.KeysAre(stringvalidator.NoneOf("in-use")),
 				},
@@ -502,10 +503,11 @@ func mergeCatalogProperties(ctx context.Context, diags *diag.Diagnostics, model 
 	if model.Properties.IsNull() {
 		// No configured properties (for example while importing): adopt the
 		// server's properties so that an import reconstructs the resource,
-		// minus the keys Gravitino manages itself.
+		// minus the keys Gravitino manages itself and the mask it returns
+		// instead of a hidden value.
 		serverOnly := make(map[string]string)
 		for k, v := range serverProps {
-			if !reservedCatalogProperties[k] {
+			if !reservedCatalogProperties[k] && !tfutil.IsMaskedPropertyValue(v) {
 				serverOnly[k] = v
 			}
 		}
@@ -529,11 +531,15 @@ func mergeCatalogProperties(ctx context.Context, diags *diag.Diagnostics, model 
 
 	merged := make(map[string]string, len(planned))
 	for k, v := range planned {
-		if serverValue, ok := serverProps[k]; ok {
+		if serverValue, ok := serverProps[k]; ok && !tfutil.IsMaskedPropertyValue(serverValue) {
 			merged[k] = serverValue
 			continue
 		}
 		merged[k] = v
+	}
+
+	if serverProps != nil {
+		tfutil.AppendUnexposedPropertyWarning(diags, path.Root("properties"), "catalog", planned, serverProps)
 	}
 
 	props, d := types.MapValueFrom(ctx, types.StringType, merged)

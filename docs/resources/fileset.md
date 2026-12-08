@@ -65,7 +65,7 @@ terraform import gravitino_fileset.example my_metalake.my_catalog.my_schema.my_f
 ### Optional
 
 - `comment` (String) A comment or description for the fileset. Changing it is applied in place; setting it to an empty string removes the comment.
-- `properties` (Map of String) A map of key-value properties for the fileset. Adding, changing and removing entries is applied in place.
+- `properties` (Map of String) A map of key-value properties for the fileset. Adding, changing and removing entries is applied in place. Gravitino 2.0.0 omits reserved and hidden properties from API responses and masks other hidden property values as '******'; the provider keeps the configured value in state and emits a warning naming the keys the server did not return.
 - `storage_location` (String) The storage location for the fileset. Mandatory for external filesets; managed filesets default to the location of their namespace. Changing it forces the fileset to be recreated: the Gravitino fileset update API cannot change the storage location.
 - `type` (String) The fileset type, either 'managed' or 'external'. Changing it is applied in place on Gravitino 2.0.0 or newer through the updateType request, which leaves the identity, the storage location and the files untouched; on an older server the same change forces the fileset to be recreated, because its update API cannot change the type. Converting to 'external' keeps the data and stops managing it, so dropping the fileset later retains the data; converting to 'managed' hands the data over to Gravitino, which then deletes it when the fileset is dropped. A replacement on an older server drops the existing fileset first, so a managed fileset loses its data and an external fileset loses only its metadata.
 
