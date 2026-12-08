@@ -53,6 +53,50 @@ resource "gravitino_catalog" "this" {
 	})
 }
 
+// TestLiveAccCatalogResourceHiddenProperties proves against a real Gravitino
+// server that a hidden catalog property (an S3 credential) keeps its configured
+// value in state. Gravitino 2.0.0 masks hidden property values as "******" in
+// API responses and omits reserved+hidden properties; storing the mask made the
+// apply fail with "inconsistent values for sensitive attribute". The implicit
+// post-apply plan check also proves the masked read does not create a diff.
+func TestLiveAccCatalogResourceHiddenProperties(t *testing.T) {
+	mlName := acceptance.UniqueName("secretml")
+	catName := acceptance.UniqueName("secretcat")
+
+	cfg := fmt.Sprintf(`
+resource "gravitino_metalake" "this" {
+  name = %[1]q
+}
+
+resource "gravitino_catalog" "this" {
+  metalake         = gravitino_metalake.this.name
+  name             = %[2]q
+  type             = "fileset"
+  catalog_provider = "fileset"
+  properties = {
+    "s3-access-key-id"     = "AKIA_LIVE_TEST"
+    "s3-secret-access-key" = "LIVE_TEST_SECRET"
+  }
+}
+`, mlName, catName)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 acceptance.LivePreCheck(t),
+		ProtoV6ProviderFactories: acceptance.ProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("gravitino_catalog.this", "properties.%", "2"),
+					resource.TestCheckResourceAttr("gravitino_catalog.this", "properties.s3-access-key-id", "AKIA_LIVE_TEST"),
+					resource.TestCheckResourceAttr("gravitino_catalog.this", "properties.s3-secret-access-key", "LIVE_TEST_SECRET"),
+					resource.TestCheckNoResourceAttr("gravitino_catalog.this", "properties.in-use"),
+				),
+			},
+		},
+	})
+}
+
 // TestLiveAccCatalogResourceUpdateProperties exercises the parts of the catalog
 // resource that the Hive-based live test cannot reach on a server without a
 // Hive metastore: a fileset-provider catalog with properties, an in-place

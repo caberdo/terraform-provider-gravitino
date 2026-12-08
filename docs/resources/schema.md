@@ -50,7 +50,7 @@ terraform import gravitino_schema.example my_metalake.my_catalog.my_schema
 ### Optional
 
 - `comment` (String) A comment describing the schema. Changing it forces the schema to be recreated: the Gravitino schema update API only supports property updates, not comment updates.
-- `properties` (Map of String) Key-value properties for the schema. Adding, changing and removing entries is applied in place; no other schema attribute can be updated in place.
+- `properties` (Map of String) Key-value properties for the schema. Adding, changing and removing entries is applied in place; no other schema attribute can be updated in place. Gravitino 2.0.0 omits reserved and hidden properties from API responses and masks other hidden property values as '******'; the provider keeps the configured value in state and emits a warning naming the keys the server did not return.
 
 ### Read-Only
 

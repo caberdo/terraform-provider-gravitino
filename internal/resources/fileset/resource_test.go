@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -749,6 +750,60 @@ func TestFilesetResourceReadDropsServerManagedProperties(t *testing.T) {
 	}
 	if !reflect.DeepEqual(props, map[string]string{"key1": "value1"}) {
 		t.Errorf("properties = %v, want the configured keys only", props)
+	}
+}
+
+// TestFilesetResourceReadKeepsMaskedAndOmittedProperties covers the Gravitino
+// 2.0.0 response shape: a hidden property comes back masked and a configured
+// property can be omitted. The configured values must survive in state, with a
+// single warning naming both keys; the mask must never become the state value.
+func TestFilesetResourceReadKeepsMaskedAndOmittedProperties(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.gravitino.v1+json")
+		_, _ = w.Write([]byte(`{"code": 0, "fileset": {
+			"name": "fileset1",
+			"type": "managed",
+			"storageLocation": "file:/tmp/fileset1",
+			"properties": {"s3-access-key-id": "******", "credential-providers": "s3-secret-key"}
+		}}`))
+	}))
+	defer server.Close()
+
+	r := unitFilesetResource(t, server.URL)
+	s := unitFilesetSchema(t, r)
+
+	stateModel := unitFilesetModel(t, s)
+	stateModel.Properties = types.MapValueMust(types.StringType, map[string]attr.Value{
+		"s3-access-key-id": types.StringValue("AKIA_TEST"),
+		"env":              types.StringValue("dev"),
+	})
+	resp := &resource.ReadResponse{State: tfsdk.State{Schema: s}}
+	r.Read(context.Background(), resource.ReadRequest{State: unitFilesetState(t, s, stateModel)}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("read diagnostics: %v", resp.Diagnostics)
+	}
+
+	var got res.FilesetResourceModel
+	if d := resp.State.Get(context.Background(), &got); d.HasError() {
+		t.Fatalf("state: %v", d)
+	}
+	props := map[string]string{}
+	if d := got.Properties.ElementsAs(context.Background(), &props, false); d.HasError() {
+		t.Fatalf("properties: %v", d)
+	}
+	want := map[string]string{"s3-access-key-id": "AKIA_TEST", "env": "dev"}
+	if !reflect.DeepEqual(props, want) {
+		t.Fatalf("properties = %v, want the configured values %v", props, want)
+	}
+
+	warnings := resp.Diagnostics.Warnings()
+	if len(warnings) != 1 {
+		t.Fatalf("expected exactly one warning, got %d: %v", len(warnings), warnings)
+	}
+	for _, key := range []string{"s3-access-key-id", "env"} {
+		if !strings.Contains(warnings[0].Detail(), key) {
+			t.Fatalf("warning detail %q must name %q", warnings[0].Detail(), key)
+		}
 	}
 }
 

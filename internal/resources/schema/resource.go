@@ -88,7 +88,7 @@ func (r *SchemaResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				},
 			},
 			"properties": schema.MapAttribute{
-				Description: "Key-value properties for the schema. Adding, changing and removing entries is applied in place; no other schema attribute can be updated in place.",
+				Description: "Key-value properties for the schema. Adding, changing and removing entries is applied in place; no other schema attribute can be updated in place. Gravitino 2.0.0 omits reserved and hidden properties from API responses and masks other hidden property values as '******'; the provider keeps the configured value in state and emits a warning naming the keys the server did not return.",
 				Optional:    true,
 				ElementType: types.StringType,
 			},
@@ -287,17 +287,7 @@ func (r *SchemaResource) mergeSchemaResponse(ctx context.Context, schemaResp *mo
 		} else {
 			m.Comment = types.StringValue("")
 		}
-		if len(schema.Properties) > 0 {
-			props, d := types.MapValueFrom(ctx, types.StringType, schema.Properties)
-			diags.Append(d...)
-			m.Properties = props
-		} else if m.Properties.IsNull() {
-			m.Properties = types.MapNull(types.StringType)
-		} else {
-			empty, d := types.MapValueFrom(ctx, types.StringType, map[string]string{})
-			diags.Append(d...)
-			m.Properties = empty
-		}
+		m.Properties = mergeSchemaProperties(ctx, schema.Properties, m.Properties, diags)
 	} else if m.Name.IsUnknown() || m.Name.IsNull() || m.Name.ValueString() == "" {
 		m.Name = types.StringValue(schema.Name)
 	}
@@ -307,6 +297,54 @@ func (r *SchemaResource) mergeSchemaResponse(ctx context.Context, schemaResp *mo
 	auditObj, d := auditToObject(schema.Audit)
 	diags.Append(d...)
 	m.Audit = auditObj
+}
+
+// mergeSchemaProperties keeps the configured property set on refresh: the
+// server's value wins for every key it echoes, while a key it omits (Gravitino
+// 2.0.0 omits reserved and hidden properties) or masks keeps the state value.
+// One warning names the keys the server did not return; storing the mask or
+// dropping the key would make the next plan diff against the configuration.
+//
+// A null or unknown current map (an import) adopts the server's properties,
+// minus the mask placeholders Gravitino returns instead of hidden values.
+func mergeSchemaProperties(ctx context.Context, server map[string]string, current types.Map, diags *diag.Diagnostics) types.Map {
+	if current.IsNull() || current.IsUnknown() {
+		serverOnly := make(map[string]string, len(server))
+		for k, v := range server {
+			if !tfutil.IsMaskedPropertyValue(v) {
+				serverOnly[k] = v
+			}
+		}
+		if len(serverOnly) == 0 {
+			return types.MapNull(types.StringType)
+		}
+		props, d := types.MapValueFrom(ctx, types.StringType, serverOnly)
+		diags.Append(d...)
+		return props
+	}
+
+	configured := make(map[string]string)
+	diags.Append(current.ElementsAs(ctx, &configured, false)...)
+	if diags.HasError() {
+		return current
+	}
+
+	merged := make(map[string]string, len(configured))
+	for k, v := range configured {
+		if serverValue, ok := server[k]; ok && !tfutil.IsMaskedPropertyValue(serverValue) {
+			merged[k] = serverValue
+			continue
+		}
+		merged[k] = v
+	}
+	tfutil.AppendUnexposedPropertyWarning(diags, path.Root("properties"), "schema", configured, server)
+
+	props, d := types.MapValueFrom(ctx, types.StringType, merged)
+	diags.Append(d...)
+	if diags.HasError() {
+		return current
+	}
+	return props
 }
 
 func auditToObject(audit *models.Audit) (types.Object, diag.Diagnostics) {
