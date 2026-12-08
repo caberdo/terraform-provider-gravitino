@@ -166,6 +166,15 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 // rather than a JSON-encoded Gravitino object: re-encoding it would change the
 // media type and lose the YAML representation.
 func (c *Client) doRequestBytes(ctx context.Context, method, path string, payload []byte, retryable bool, bodyMediaType string) (*http.Response, error) {
+	return c.doPayloadRequest(ctx, method, path, payload, retryable, bodyMediaType, "")
+}
+
+// doPayloadRequest sends payload verbatim. The Ossie import endpoints accept
+// YAML or JSON documents rather than the provider's JSON request bodies, so
+// they need to bypass the JSON encoding doRequest applies. acceptType selects
+// the response representation; every caller that is not an Ossie export passes
+// the Gravitino media type.
+func (c *Client) doPayloadRequest(ctx context.Context, method, path string, payload []byte, retryable bool, bodyMediaType, acceptType string) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		var bodyReader io.Reader
 		if payload != nil {
@@ -179,7 +188,11 @@ func (c *Client) doRequestBytes(ctx context.Context, method, path string, payloa
 			return nil, fmt.Errorf("failed to create %s %s request: %w", method, path, err)
 		}
 
-		req.Header.Set("Accept", contentType)
+		if acceptType != "" {
+			req.Header.Set("Accept", acceptType)
+		} else {
+			req.Header.Set("Accept", contentType)
+		}
 		req.Header.Set("User-Agent", c.userAgent)
 		if payload != nil {
 			req.Header.Set("Content-Type", bodyMediaType)
