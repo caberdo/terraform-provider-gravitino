@@ -176,11 +176,29 @@ func TestLiveAccPolicyResourceAccessControl(t *testing.T) {
 
 	mlName := acceptance.UniqueName("polml")
 	polName := acceptance.UniqueName("access")
+	roleName := acceptance.UniqueName("polrole")
 
 	cfg := fmt.Sprintf(`
 resource "gravitino_metalake" "this" {
   name    = %[1]q
   comment = "live access-control policy metalake"
+}
+
+# The access-control policy validates that every named role exists, so create one
+# first instead of naming a role the fresh metalake does not have.
+resource "gravitino_role" "this" {
+  metalake = gravitino_metalake.this.name
+  name     = %[3]q
+
+  securable_objects = [
+    {
+      full_name = gravitino_metalake.this.name
+      type      = "METALAKE"
+      privileges = [
+        { name = "CREATE_CATALOG", condition = "ALLOW" },
+      ]
+    },
+  ]
 }
 
 resource "gravitino_policy" "this" {
@@ -192,10 +210,10 @@ resource "gravitino_policy" "this" {
 
   access_control {
     privileges       = ["SELECT_TABLE"]
-    applicable_roles = ["public"]
+    applicable_roles = [gravitino_role.this.name]
   }
 }
-`, mlName, polName)
+`, mlName, polName, roleName)
 
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 acceptance.LivePreCheck(t),
@@ -206,7 +224,7 @@ resource "gravitino_policy" "this" {
 				Check: resource.ComposeTestCheckFunc(
 					resource.TestCheckResourceAttr("gravitino_policy.this", "policy_type", "system_access_control"),
 					resource.TestCheckTypeSetElemAttr("gravitino_policy.this", "access_control.privileges.*", "SELECT_TABLE"),
-					resource.TestCheckTypeSetElemAttr("gravitino_policy.this", "access_control.applicable_roles.*", "public"),
+					resource.TestCheckTypeSetElemAttr("gravitino_policy.this", "access_control.applicable_roles.*", roleName),
 					resource.TestCheckResourceAttr("gravitino_policy.this", "supported_object_types.#", "0"),
 				),
 			},
