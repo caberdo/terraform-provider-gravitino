@@ -21,13 +21,16 @@ type CatalogResponse struct {
 }
 
 // CatalogCreateRequest mirrors `CatalogCreateRequest`. `type` is required, the
-// provider is optional for fileset and model catalogs.
+// provider is optional for fileset and model catalogs. secretBindings and
+// secretReferences shipped in Gravitino 2.0.0.
 type CatalogCreateRequest struct {
-	Name       string            `json:"name"`
-	Type       string            `json:"type"`
-	Provider   string            `json:"provider,omitempty"`
-	Comment    string            `json:"comment,omitempty"`
-	Properties map[string]string `json:"properties,omitempty"`
+	Name             string                     `json:"name"`
+	Type             string                     `json:"type"`
+	Provider         string                     `json:"provider,omitempty"`
+	Comment          string                     `json:"comment,omitempty"`
+	Properties       map[string]string          `json:"properties,omitempty"`
+	SecretBindings   map[string]SecretBinding   `json:"secretBindings,omitempty"`
+	SecretReferences map[string]SecretReference `json:"secretReferences,omitempty"`
 }
 
 // CatalogUpdateRequest mirrors `CatalogUpdatesRequest`. It is the update list
@@ -92,6 +95,48 @@ func NewSetCatalogPropertyRequest(property, value string) SetCatalogPropertyRequ
 
 func NewRemoveCatalogPropertyRequest(property string) RemoveCatalogPropertyRequest {
 	return RemoveCatalogPropertyRequest{Type: "removeProperty", Property: property}
+}
+
+// SetCatalogSecretBindingRequest mirrors `SetCatalogSecretBindingRequest`, the
+// Gravitino 2.0.0 update request that writes a plaintext secret through a
+// provider and persists a URN as the property value.
+type SetCatalogSecretBindingRequest struct {
+	Type      string `json:"@type"`
+	Property  string `json:"property"`
+	Provider  string `json:"provider"`
+	Plaintext string `json:"plaintext"`
+}
+
+// SetCatalogSecretReferenceRequest mirrors `SetCatalogSecretReferenceRequest`,
+// the Gravitino 2.0.0 update request that points a property at an external
+// secret locator.
+type SetCatalogSecretReferenceRequest struct {
+	Type       string            `json:"@type"`
+	Property   string            `json:"property"`
+	Provider   string            `json:"provider"`
+	Attributes map[string]string `json:"attributes"`
+}
+
+func NewSetCatalogSecretBindingRequest(property string, binding SecretBinding) SetCatalogSecretBindingRequest {
+	return SetCatalogSecretBindingRequest{
+		Type:      "setSecretBinding",
+		Property:  property,
+		Provider:  binding.Provider,
+		Plaintext: binding.Plaintext,
+	}
+}
+
+func NewSetCatalogSecretReferenceRequest(property string, reference SecretReference) SetCatalogSecretReferenceRequest {
+	attributes := reference.Attributes
+	if attributes == nil {
+		attributes = map[string]string{}
+	}
+	return SetCatalogSecretReferenceRequest{
+		Type:       "setSecretReference",
+		Property:   property,
+		Provider:   reference.Provider,
+		Attributes: attributes,
+	}
 }
 
 // CatalogSetRequest mirrors `CatalogSetRequest`, used by

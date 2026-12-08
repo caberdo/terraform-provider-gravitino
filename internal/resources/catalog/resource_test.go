@@ -83,15 +83,17 @@ func tfValue(t *testing.T, ctx context.Context, s schema.Schema, model res.Catal
 
 func baseModel() res.CatalogResourceModel {
 	return res.CatalogResourceModel{
-		Metalake:     types.StringValue("my_test_metalake"),
-		Name:         types.StringValue("my_hive_catalog"),
-		Type:         types.StringValue("relational"),
-		Provider:     types.StringValue("hive"),
-		Comment:      types.StringNull(),
-		Properties:   types.MapNull(types.StringType),
-		InUse:        types.BoolValue(true),
-		ForceDestroy: types.BoolValue(false),
-		Audit:        types.ObjectNull(res.AuditAttrTypes),
+		Metalake:         types.StringValue("my_test_metalake"),
+		Name:             types.StringValue("my_hive_catalog"),
+		Type:             types.StringValue("relational"),
+		Provider:         types.StringValue("hive"),
+		Comment:          types.StringNull(),
+		Properties:       types.MapNull(types.StringType),
+		SecretBindings:   types.MapNull(models.SecretBindingType()),
+		SecretReferences: types.MapNull(models.SecretReferenceType()),
+		InUse:            types.BoolValue(true),
+		ForceDestroy:     types.BoolValue(false),
+		Audit:            types.ObjectNull(res.AuditAttrTypes),
 	}
 }
 

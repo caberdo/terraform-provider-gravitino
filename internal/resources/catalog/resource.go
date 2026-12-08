@@ -39,16 +39,18 @@ func New() resource.Resource {
 }
 
 type CatalogResourceModel struct {
-	ID           types.String `tfsdk:"id"`
-	Metalake     types.String `tfsdk:"metalake"`
-	Name         types.String `tfsdk:"name"`
-	Type         types.String `tfsdk:"type"`
-	Provider     types.String `tfsdk:"catalog_provider"`
-	Comment      types.String `tfsdk:"comment"`
-	Properties   types.Map    `tfsdk:"properties"`
-	InUse        types.Bool   `tfsdk:"in_use"`
-	ForceDestroy types.Bool   `tfsdk:"force_destroy"`
-	Audit        types.Object `tfsdk:"audit"`
+	ID               types.String `tfsdk:"id"`
+	Metalake         types.String `tfsdk:"metalake"`
+	Name             types.String `tfsdk:"name"`
+	Type             types.String `tfsdk:"type"`
+	Provider         types.String `tfsdk:"catalog_provider"`
+	Comment          types.String `tfsdk:"comment"`
+	Properties       types.Map    `tfsdk:"properties"`
+	SecretBindings   types.Map    `tfsdk:"secret_bindings"`
+	SecretReferences types.Map    `tfsdk:"secret_references"`
+	InUse            types.Bool   `tfsdk:"in_use"`
+	ForceDestroy     types.Bool   `tfsdk:"force_destroy"`
+	Audit            types.Object `tfsdk:"audit"`
 }
 
 var AuditAttrTypes = models.AuditAttrTypes
@@ -148,6 +150,53 @@ func (r *CatalogResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					mapplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"secret_bindings": schema.MapNestedAttribute{
+				Optional: true,
+				Description: "Secret bindings written through a registered secrets provider, keyed by property " +
+					"name. Each entry names the provider and carries the plaintext secret; Gravitino writes the " +
+					"secret through the provider and persists a URN as the property value. `plaintext` is " +
+					"write-only: it is sent on create and update, never returned by the API and never refreshed " +
+					"into state. Removing an entry removes the property with a removeProperty request. Must not " +
+					"overlap with `secret_references`. Requires Gravitino >= 2.0.0, which shipped the secrets API.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"provider": schema.StringAttribute{
+							Required:    true,
+							Description: "Registered secrets-provider instance name.",
+						},
+						"plaintext": schema.StringAttribute{
+							Required:  true,
+							Sensitive: true,
+							Description: "The plaintext secret to write through the provider. Write-only: the server " +
+								"stores a URN and never returns the plaintext.",
+						},
+					},
+				},
+			},
+			"secret_references": schema.MapNestedAttribute{
+				Optional: true,
+				Description: "Secret references that point at an external locator, keyed by property name. Each " +
+					"entry names the provider and the provider-specific locator attributes; the server builds and " +
+					"persists a URN as the property value. Removing an entry removes the property with a " +
+					"removeProperty request. Must not overlap with `secret_bindings`. Requires Gravitino >= 2.0.0, " +
+					"which shipped the secrets API.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"provider": schema.StringAttribute{
+							Required:    true,
+							Description: "Registered secrets-provider instance name.",
+						},
+						"attributes": schema.MapAttribute{
+							Required:    true,
+							ElementType: types.StringType,
+							Description: "Provider-specific locator keys; must contain at least one entry.",
+							Validators: []validator.Map{
+								mapvalidator.SizeAtLeast(1),
+							},
+						},
+					},
+				},
+			},
 			"audit": schema.ObjectAttribute{
 				Computed:       true,
 				AttributeTypes: AuditAttrTypes,
@@ -170,12 +219,25 @@ func (r *CatalogResource) Create(ctx context.Context, req resource.CreateRequest
 
 	tflog.Debug(ctx, "Creating catalog", map[string]interface{}{"metalake": plan.Metalake.ValueString(), "name": plan.Name.ValueString()})
 
+	if err := models.CheckSecretOverlap(plan.SecretBindings, plan.SecretReferences); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("secret_references"), "Overlapping secret property", err.Error())
+		return
+	}
+	if !r.checkSecretFieldsSupported(&resp.Diagnostics, plan.SecretBindings, plan.SecretReferences) {
+		return
+	}
+
 	createReq := &models.CatalogCreateRequest{
-		Name:       plan.Name.ValueString(),
-		Type:       plan.Type.ValueString(),
-		Provider:   plan.Provider.ValueString(),
-		Comment:    plan.Comment.ValueString(),
-		Properties: mapFromTF(plan.Properties),
+		Name:             plan.Name.ValueString(),
+		Type:             plan.Type.ValueString(),
+		Provider:         plan.Provider.ValueString(),
+		Comment:          plan.Comment.ValueString(),
+		Properties:       mapFromTF(plan.Properties),
+		SecretBindings:   models.SecretBindingsFromTF(ctx, plan.SecretBindings, &resp.Diagnostics),
+		SecretReferences: models.SecretReferencesFromTF(ctx, plan.SecretReferences, &resp.Diagnostics),
+	}
+	if resp.Diagnostics.HasError() {
+		return
 	}
 
 	result, err := r.Client.CreateCatalog(ctx, plan.Metalake.ValueString(), createReq)
@@ -249,6 +311,14 @@ func (r *CatalogResource) Update(ctx context.Context, req resource.UpdateRequest
 
 	tflog.Debug(ctx, "Updating catalog", map[string]interface{}{"metalake": state.Metalake.ValueString(), "name": state.Name.ValueString()})
 
+	if err := models.CheckSecretOverlap(plan.SecretBindings, plan.SecretReferences); err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("secret_references"), "Overlapping secret property", err.Error())
+		return
+	}
+	if !r.checkSecretFieldsSupported(&resp.Diagnostics, plan.SecretBindings, plan.SecretReferences) {
+		return
+	}
+
 	// The update request targets the *current* name; a rename is sent as an
 	// update request whose effect is visible in the response.
 	metalake := state.Metalake.ValueString()
@@ -306,6 +376,33 @@ func (r *CatalogResource) Update(ctx context.Context, req resource.UpdateRequest
 		}
 	}
 
+	// Secret bindings and references are persisted as properties. One changed
+	// property yields exactly one setSecretBinding or setSecretReference; a
+	// property that no longer holds either is removed with removeProperty. An
+	// unknown value is resolved during apply, so it is not diffed.
+	if models.SecretMapsKnown(plan.SecretBindings, plan.SecretReferences) &&
+		(!plan.SecretBindings.Equal(state.SecretBindings) || !plan.SecretReferences.Equal(state.SecretReferences)) {
+		changes := models.DiffSecretProperties(
+			models.SecretBindingsFromTF(ctx, state.SecretBindings, &resp.Diagnostics),
+			models.SecretReferencesFromTF(ctx, state.SecretReferences, &resp.Diagnostics),
+			models.SecretBindingsFromTF(ctx, plan.SecretBindings, &resp.Diagnostics),
+			models.SecretReferencesFromTF(ctx, plan.SecretReferences, &resp.Diagnostics),
+		)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		for _, change := range changes {
+			switch {
+			case change.Binding != nil:
+				updates = append(updates, models.NewSetCatalogSecretBindingRequest(change.Property, *change.Binding))
+			case change.Reference != nil:
+				updates = append(updates, models.NewSetCatalogSecretReferenceRequest(change.Property, *change.Reference))
+			default:
+				updates = append(updates, models.NewRemoveCatalogPropertyRequest(change.Property))
+			}
+		}
+	}
+
 	// A disabled catalog rejects alter requests, so the PUT below would fail.
 	// Enable it for the duration of the metadata update and restore the
 	// disabled state afterwards when the plan keeps it disabled.
@@ -352,6 +449,11 @@ func (r *CatalogResource) Update(ctx context.Context, req resource.UpdateRequest
 			return
 		}
 	}
+
+	// A provider-produced state must never contain unknown values, also not for
+	// the write-only secret maps.
+	plan.SecretBindings = tfutil.MapOrPrevious(ctx, plan.SecretBindings, state.SecretBindings)
+	plan.SecretReferences = tfutil.MapOrPrevious(ctx, plan.SecretReferences, state.SecretReferences)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, plan)...)
 
@@ -410,6 +512,20 @@ func (r *CatalogResource) Delete(ctx context.Context, req resource.DeleteRequest
 	}
 
 	tflog.Debug(ctx, "Deleted catalog", map[string]interface{}{"metalake": state.Metalake.ValueString(), "name": state.Name.ValueString()})
+}
+
+// checkSecretFieldsSupported rejects a server that predates Gravitino 2.0.0,
+// which shipped the secrets API, when the plan configures a secret binding or
+// reference. An unknown version stays permissive, matching client.AtLeast.
+func (r *CatalogResource) checkSecretFieldsSupported(diags *diag.Diagnostics, bindings, references types.Map) bool {
+	if len(models.SecretPropertyNames(bindings, references)) == 0 {
+		return true
+	}
+	if err := r.Client.CheckMinimumVersion(2, 0, 0, "the gravitino_catalog secret_bindings and secret_references attributes"); err != nil {
+		diags.AddError("Gravitino 2.0.0 or newer required", err.Error())
+		return false
+	}
+	return true
 }
 
 func (r *CatalogResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -503,13 +619,25 @@ func mergeCatalogProperties(ctx context.Context, diags *diag.Diagnostics, model 
 	if model.Properties.IsNull() {
 		// No configured properties (for example while importing): adopt the
 		// server's properties so that an import reconstructs the resource,
-		// minus the keys Gravitino manages itself and the mask it returns
-		// instead of a hidden value.
+		// No configured properties (for example while importing): adopt the
+		// server's properties so that an import reconstructs the resource,
+		// minus the keys Gravitino manages itself, the keys the secret
+		// bindings/references own (their server value is a provider URN, not a
+		// configured property value) and the mask it returns instead of a
+		// hidden value.
+		secretProperties := models.SecretPropertyNames(model.SecretBindings, model.SecretReferences)
 		serverOnly := make(map[string]string)
 		for k, v := range serverProps {
-			if !reservedCatalogProperties[k] && !tfutil.IsMaskedPropertyValue(v) {
-				serverOnly[k] = v
+			if reservedCatalogProperties[k] {
+				continue
 			}
+			if _, secret := secretProperties[k]; secret {
+				continue
+			}
+			if tfutil.IsMaskedPropertyValue(v) {
+				continue
+			}
+			serverOnly[k] = v
 		}
 		if len(serverOnly) == 0 {
 			model.Properties = types.MapNull(types.StringType)
