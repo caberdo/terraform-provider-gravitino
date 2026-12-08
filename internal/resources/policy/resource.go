@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -52,6 +53,27 @@ type PolicyResourceModel struct {
 	Properties           types.Map    `tfsdk:"properties"`
 	CustomRules          types.Map    `tfsdk:"custom_rules"`
 	Audit                types.Object `tfsdk:"audit"`
+
+	IcebergCompaction         types.Object `tfsdk:"iceberg_compaction"`
+	IcebergOrphanFileRemoval  types.Object `tfsdk:"iceberg_orphan_file_removal"`
+	IcebergRewriteManifests   types.Object `tfsdk:"iceberg_rewrite_manifests"`
+	IcebergSnapshotExpiration types.Object `tfsdk:"iceberg_snapshot_expiration"`
+	RowFilter                 types.Object `tfsdk:"row_filter"`
+	ColumnMask                types.Object `tfsdk:"column_mask"`
+	AccessControl             types.Object `tfsdk:"access_control"`
+}
+
+// nullContent sets every built-in content block to null. Conversion helpers
+// use it to reset blocks that do not belong to the selected policy type, so no
+// stale value survives an update.
+func (m *PolicyResourceModel) nullContent() {
+	m.IcebergCompaction = types.ObjectNull(models.PolicyIcebergCompactionAttrTypes())
+	m.IcebergOrphanFileRemoval = types.ObjectNull(models.PolicyIcebergOrphanFileRemovalAttrTypes())
+	m.IcebergRewriteManifests = types.ObjectNull(models.PolicyIcebergRewriteManifestsAttrTypes())
+	m.IcebergSnapshotExpiration = types.ObjectNull(models.PolicyIcebergSnapshotExpirationAttrTypes())
+	m.RowFilter = types.ObjectNull(models.PolicyRowFilterAttrTypes())
+	m.ColumnMask = types.ObjectNull(models.PolicyColumnMaskAttrTypes())
+	m.AccessControl = types.ObjectNull(models.PolicyAccessControlAttrTypes())
 }
 
 var AuditAttrTypes = models.AuditAttrTypes
@@ -62,6 +84,9 @@ func (r *PolicyResource) Metadata(_ context.Context, _ resource.MetadataRequest,
 
 func (r *PolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		Description: "Manages a Gravitino policy. `policy_type = \"custom\"` works on every supported server; the " +
+			"built-in `system_*` types were added by Gravitino 2.0.0 and fail with an explicit version diagnostic on an " +
+			"older server. A built-in policy sets exactly the content block that matches its `policy_type`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -93,13 +118,13 @@ func (r *PolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Optional:    true,
 				Computed:    true,
 				Default:     stringdefault.StaticString("custom"),
-				Description: "The policy type. Only 'custom' is currently supported. Changing it requires creating a new policy.",
+				Description: "The policy type: `custom` or one of the built-in `system_*` types (" + strings.Join(models.PolicyBuiltInTypes, ", ") + "). Known values are matched case-insensitively and sent to the server in their canonical lower-case form; the configured spelling is kept in state. The built-in types require Gravitino >= 2.0.0. Changing the canonical type requires creating a new policy.",
 				Validators: []validator.String{
-					stringvalidator.OneOf("custom"),
+					stringvalidator.OneOfCaseInsensitive(models.PolicyTypes...),
 				},
 				PlanModifiers: []planmodifier.String{
+					models.PolicyTypeRequiresReplace(),
 					stringplanmodifier.UseStateForUnknown(),
-					stringplanmodifier.RequiresReplace(),
 				},
 			},
 			"enabled": schema.BoolAttribute{
@@ -112,9 +137,9 @@ func (r *PolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				},
 			},
 			"supported_object_types": schema.SetAttribute{
-				Required:    true,
+				Optional:    true,
 				ElementType: types.StringType,
-				Description: fmt.Sprintf("The object types this policy supports. One or more of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected at create/update time on older servers. Updated in-place through the API's updateContent request.", strings.Join(models.PolicyObjectTypes, ", ")),
+				Description: fmt.Sprintf("The object types this policy supports; required for `custom` and not used by the built-in types. One or more of: %s. VIEW and FUNCTION require Gravitino >= 1.3.1 and SEMANTIC_MODEL and ONTOLOGY require Gravitino >= 2.0.0; they are rejected at create/update time on older servers. On Gravitino 2.0.0 the field is declarative only: it is not enforced, does not filter which objects a policy applies to, and object policy lookup ignores it. Updated in-place through the API's updateContent request.", strings.Join(models.PolicyObjectTypes, ", ")),
 				Validators: []validator.Set{
 					setvalidator.SizeAtLeast(1),
 					setvalidator.ValueStringsAre(
@@ -148,6 +173,7 @@ func (r *PolicyResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Description: "Audit information for the policy.",
 			},
 		},
+		Blocks: policyContentBlocks(),
 	}
 }
 
@@ -160,11 +186,15 @@ func (r *PolicyResource) Create(ctx context.Context, req resource.CreateRequest,
 
 	tflog.Debug(ctx, "Creating policy", map[string]interface{}{"metalake": plan.Metalake.ValueString(), "name": plan.Name.ValueString()})
 
-	if !r.checkObjectTypesSupported(ctx, listFromTF(plan.SupportedObjectTypes), &resp.Diagnostics) {
+	if !r.validatePolicy(ctx, &plan, &resp.Diagnostics) {
 		return
 	}
 
-	createReq := buildPolicyCreateRequest(plan)
+	createReq, contentDiags := buildPolicyCreateRequest(ctx, plan)
+	resp.Diagnostics.Append(contentDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	result, err := r.Client.CreatePolicy(ctx, plan.Metalake.ValueString(), createReq)
 	if err != nil {
@@ -225,11 +255,15 @@ func (r *PolicyResource) Update(ctx context.Context, req resource.UpdateRequest,
 
 	tflog.Debug(ctx, "Updating policy", map[string]interface{}{"metalake": metalake, "name": currentName})
 
+	if !r.validatePolicy(ctx, &plan, &resp.Diagnostics) {
+		return
+	}
+
 	// Unknown plan values (computed attributes that the plan could not resolve)
 	// must never be turned into an update request.
 	nameChanged := !plan.Name.IsUnknown() && !plan.Name.Equal(state.Name)
 	commentChanged := !plan.Comment.IsUnknown() && !plan.Comment.Equal(state.Comment)
-	contentChanged := plan.contentKnown() && !plan.PolicyType.IsUnknown() && !policyContentEqual(plan, state)
+	contentChanged := plan.contentKnown(ctx) && !plan.PolicyType.IsUnknown() && !policyContentEqual(ctx, plan, state)
 	enabledChanged := !plan.Enabled.IsUnknown() && !plan.Enabled.Equal(state.Enabled)
 
 	var updatedPolicy *models.Policy
@@ -243,10 +277,12 @@ func (r *PolicyResource) Update(ctx context.Context, req resource.UpdateRequest,
 			updates = append(updates, models.NewUpdatePolicyCommentRequest(plan.Comment.ValueString()))
 		}
 		if contentChanged {
-			if !r.checkObjectTypesSupported(ctx, listFromTF(plan.SupportedObjectTypes), &resp.Diagnostics) {
+			content, diags := policyContentFromTF(ctx, plan)
+			resp.Diagnostics.Append(diags...)
+			if resp.Diagnostics.HasError() {
 				return
 			}
-			updates = append(updates, models.NewUpdatePolicyContentRequest(plan.PolicyType.ValueString(), policyContentFromTF(plan)))
+			updates = append(updates, models.NewUpdatePolicyContentRequest(plan.PolicyType.ValueString(), content))
 		}
 
 		result, err := r.Client.UpdatePolicy(ctx, metalake, currentName, updates)
@@ -327,22 +363,71 @@ func (r *PolicyResource) ImportState(ctx context.Context, req resource.ImportSta
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 }
 
-func buildPolicyCreateRequest(model PolicyResourceModel) *models.PolicyCreateRequest {
+func buildPolicyCreateRequest(ctx context.Context, model PolicyResourceModel) (*models.PolicyCreateRequest, diag.Diagnostics) {
+	content, diags := policyContentFromTF(ctx, model)
 	return &models.PolicyCreateRequest{
 		Name:       model.Name.ValueString(),
 		Comment:    model.Comment.ValueString(),
-		PolicyType: model.PolicyType.ValueString(),
+		PolicyType: models.CanonicalPolicyType(model.PolicyType.ValueString()),
 		Enabled:    model.Enabled.ValueBool(),
-		Content:    policyContentFromTF(model),
+		Content:    content,
+	}, diags
+}
+
+// policyContentFromTF converts the content of the selected policy type into
+// the API model. Only the matching member is set, so the request marshaler can
+// never send content that belongs to another type.
+func policyContentFromTF(ctx context.Context, model PolicyResourceModel) (*models.PolicyContent, diag.Diagnostics) {
+	switch models.CanonicalPolicyType(model.PolicyType.ValueString()) {
+	case "system_iceberg_compaction":
+		content, diags := models.PolicyIcebergCompactionFromTFSDK(ctx, model.IcebergCompaction)
+		return &models.PolicyContent{IcebergCompaction: content}, diags
+	case "system_iceberg_orphan_file_removal":
+		content, diags := models.PolicyIcebergOrphanFileRemovalFromTFSDK(ctx, model.IcebergOrphanFileRemoval)
+		return &models.PolicyContent{IcebergOrphanFileRemoval: content}, diags
+	case "system_iceberg_rewrite_manifests":
+		content, diags := models.PolicyIcebergRewriteManifestsFromTFSDK(ctx, model.IcebergRewriteManifests)
+		return &models.PolicyContent{IcebergRewriteManifests: content}, diags
+	case "system_iceberg_snapshot_expiration":
+		content, diags := models.PolicyIcebergSnapshotExpirationFromTFSDK(ctx, model.IcebergSnapshotExpiration)
+		return &models.PolicyContent{IcebergSnapshotExpiration: content}, diags
+	case "system_row_filter":
+		content, diags := models.PolicyRowFilterFromTFSDK(ctx, model.RowFilter)
+		return &models.PolicyContent{RowFilter: content}, diags
+	case "system_column_mask":
+		content, diags := models.PolicyColumnMaskFromTFSDK(ctx, model.ColumnMask)
+		return &models.PolicyContent{ColumnMask: content}, diags
+	case "system_access_control":
+		content, diags := models.PolicyAccessControlFromTFSDK(ctx, model.AccessControl)
+		return &models.PolicyContent{AccessControl: content}, diags
+	default:
+		return &models.PolicyContent{
+			SupportedObjectTypes: listFromTF(model.SupportedObjectTypes),
+			Properties:           mapFromTF(model.Properties),
+			CustomRules:          mapFromTF(model.CustomRules),
+		}, nil
 	}
 }
 
-func policyContentFromTF(model PolicyResourceModel) *models.PolicyContent {
-	return &models.PolicyContent{
-		SupportedObjectTypes: listFromTF(model.SupportedObjectTypes),
-		Properties:           mapFromTF(model.Properties),
-		CustomRules:          mapFromTF(model.CustomRules),
+// validatePolicy runs the client-side validation shared by Create and Update:
+// the content must match the policy type, its trigger modes and options must
+// be consistent, and the configured server must support a built-in type and
+// the version-restricted supported_object_types values.
+func (r *PolicyResource) validatePolicy(ctx context.Context, model *PolicyResourceModel, diags *diag.Diagnostics) bool {
+	if !validatePolicyContent(ctx, model, diags) {
+		return false
 	}
+
+	if err := r.Client.CheckPolicyTypeSupported(ctx, model.PolicyType.ValueString()); err != nil {
+		diags.AddAttributeError(
+			path.Root("policy_type"),
+			"Unsupported policy_type value",
+			err.Error(),
+		)
+		return false
+	}
+
+	return r.checkObjectTypesSupported(ctx, listFromTF(model.SupportedObjectTypes), diags)
 }
 
 // checkObjectTypesSupported rejects supportedObjectTypes values that the
@@ -364,77 +449,93 @@ func (r *PolicyResource) checkObjectTypesSupported(ctx context.Context, objectTy
 }
 
 // contentKnown reports whether every content input is resolved in the plan.
-func (m PolicyResourceModel) contentKnown() bool {
-	return !m.SupportedObjectTypes.IsUnknown() && !m.Properties.IsUnknown() && !m.CustomRules.IsUnknown()
-}
-
-func policyContentEqual(plan, state PolicyResourceModel) bool {
-	if !stringSlicesEqual(listFromTF(plan.SupportedObjectTypes), listFromTF(state.SupportedObjectTypes)) {
+func (m PolicyResourceModel) contentKnown(_ context.Context) bool {
+	if m.SupportedObjectTypes.IsUnknown() || m.Properties.IsUnknown() || m.CustomRules.IsUnknown() {
 		return false
 	}
-	if !mapsEqual(mapFromTF(plan.Properties), mapFromTF(state.Properties)) {
-		return false
-	}
-	if !mapsEqual(mapFromTF(plan.CustomRules), mapFromTF(state.CustomRules)) {
-		return false
-	}
-	return true
-}
-
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	set := make(map[string]int, len(a))
-	for _, v := range a {
-		set[v]++
-	}
-	for _, v := range b {
-		set[v]--
-		if set[v] < 0 {
+	for _, block := range m.contentBlocks() {
+		if block.object.IsUnknown() {
 			return false
 		}
 	}
 	return true
 }
 
-func mapsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
+// policyContentEqual compares the canonical API payload of the plan and the
+// state. The content of a policy is replaced as a whole, so a byte comparison of
+// the type-selected payload is exactly the update the API would receive.
+func policyContentEqual(ctx context.Context, plan, state PolicyResourceModel) bool {
+	planContent, planDiags := policyContentFromTF(ctx, plan)
+	stateContent, stateDiags := policyContentFromTF(ctx, state)
+	if planDiags.HasError() || stateDiags.HasError() {
 		return false
 	}
-	for k, v := range a {
-		if bv, ok := b[k]; !ok || bv != v {
-			return false
-		}
+
+	planJSON, planErr := planContent.MarshalForType(plan.PolicyType.ValueString())
+	stateJSON, stateErr := stateContent.MarshalForType(state.PolicyType.ValueString())
+	return planErr == nil && stateErr == nil && bytes.Equal(planJSON, stateJSON)
+}
+
+// contentBlockRef names one built-in content block and its policy type.
+type contentBlockRef struct {
+	policyType string
+	name       string
+	object     types.Object
+}
+
+func (m PolicyResourceModel) contentBlocks() []contentBlockRef {
+	return []contentBlockRef{
+		{"system_iceberg_compaction", "iceberg_compaction", m.IcebergCompaction},
+		{"system_iceberg_orphan_file_removal", "iceberg_orphan_file_removal", m.IcebergOrphanFileRemoval},
+		{"system_iceberg_rewrite_manifests", "iceberg_rewrite_manifests", m.IcebergRewriteManifests},
+		{"system_iceberg_snapshot_expiration", "iceberg_snapshot_expiration", m.IcebergSnapshotExpiration},
+		{"system_row_filter", "row_filter", m.RowFilter},
+		{"system_column_mask", "column_mask", m.ColumnMask},
+		{"system_access_control", "access_control", m.AccessControl},
 	}
-	return true
 }
 
 func setStateFromPolicy(ctx context.Context, diags *diag.Diagnostics, metalake string, policy *models.Policy, model *PolicyResourceModel) {
 	if policy != nil {
 		model.Name = types.StringValue(policy.Name)
 		model.Comment = types.StringValue(policy.Comment)
-		model.PolicyType = types.StringValue(policy.PolicyType)
+		model.PolicyType = preservedPolicyType(model.PolicyType, policy.PolicyType)
 		model.Enabled = types.BoolValue(policy.Enabled)
 		model.ID = types.StringValue(metalake + "." + policy.Name)
 
-		if policy.Content != nil {
-			typesSet, d := types.SetValueFrom(ctx, types.StringType, models.NormalizePolicyObjectTypes(policy.Content.SupportedObjectTypes))
-			diags.Append(d...)
-			if !diags.HasError() {
-				model.SupportedObjectTypes = typesSet
-			}
+		// Every content block is reset first, so a policy whose type changed or
+		// whose content is partial cannot keep a stale value.
+		model.nullContent()
 
-			props, d := reconcileStringMap(ctx, model.Properties, policy.Content.Properties)
-			diags.Append(d...)
-			if !diags.HasError() {
-				model.Properties = props
-			}
+		switch models.CanonicalPolicyType(policy.PolicyType) {
+		case "custom":
+			if policy.Content != nil {
+				typesSet, d := types.SetValueFrom(ctx, types.StringType, models.NormalizePolicyObjectTypes(policy.Content.SupportedObjectTypes))
+				diags.Append(d...)
+				if !diags.HasError() {
+					model.SupportedObjectTypes = typesSet
+				}
 
-			rules, d := reconcileStringMap(ctx, model.CustomRules, policy.Content.CustomRules)
-			diags.Append(d...)
-			if !diags.HasError() {
-				model.CustomRules = rules
+				props, d := reconcileStringMap(ctx, model.Properties, policy.Content.Properties)
+				diags.Append(d...)
+				if !diags.HasError() {
+					model.Properties = props
+				}
+
+				rules, d := reconcileStringMap(ctx, model.CustomRules, policy.Content.CustomRules)
+				diags.Append(d...)
+				if !diags.HasError() {
+					model.CustomRules = rules
+				}
+			}
+		default:
+			// A built-in policy has no CustomPolicyContent fields.
+			model.SupportedObjectTypes = types.SetNull(types.StringType)
+			model.Properties = types.MapNull(types.StringType)
+			model.CustomRules = types.MapNull(types.StringType)
+
+			if policy.Content != nil {
+				setBuiltInContent(ctx, diags, policy, model)
 			}
 		}
 
@@ -469,8 +570,90 @@ func setStateFromPolicy(ctx context.Context, diags *diag.Diagnostics, metalake s
 	if model.CustomRules.IsUnknown() {
 		model.CustomRules = types.MapNull(types.StringType)
 	}
+	if model.IcebergCompaction.IsUnknown() {
+		model.IcebergCompaction = types.ObjectNull(models.PolicyIcebergCompactionAttrTypes())
+	}
+	if model.IcebergOrphanFileRemoval.IsUnknown() {
+		model.IcebergOrphanFileRemoval = types.ObjectNull(models.PolicyIcebergOrphanFileRemovalAttrTypes())
+	}
+	if model.IcebergRewriteManifests.IsUnknown() {
+		model.IcebergRewriteManifests = types.ObjectNull(models.PolicyIcebergRewriteManifestsAttrTypes())
+	}
+	if model.IcebergSnapshotExpiration.IsUnknown() {
+		model.IcebergSnapshotExpiration = types.ObjectNull(models.PolicyIcebergSnapshotExpirationAttrTypes())
+	}
+	if model.RowFilter.IsUnknown() {
+		model.RowFilter = types.ObjectNull(models.PolicyRowFilterAttrTypes())
+	}
+	if model.ColumnMask.IsUnknown() {
+		model.ColumnMask = types.ObjectNull(models.PolicyColumnMaskAttrTypes())
+	}
+	if model.AccessControl.IsUnknown() {
+		model.AccessControl = types.ObjectNull(models.PolicyAccessControlAttrTypes())
+	}
 	if model.Audit.IsUnknown() {
 		model.Audit = types.ObjectNull(AuditAttrTypes)
+	}
+}
+
+// preservedPolicyType keeps the spelling already tracked in the plan or state
+// when it names the same policy type as the server. policies.yaml matches
+// known values case-insensitively but returns the canonical lower-case form;
+// keeping the configured spelling avoids a case-only diff (and a replacement)
+// without claiming a server value that differs from the response.
+func preservedPolicyType(tracked types.String, serverPolicyType string) types.String {
+	canonical := models.CanonicalPolicyType(serverPolicyType)
+	if !tracked.IsNull() && !tracked.IsUnknown() && strings.EqualFold(tracked.ValueString(), canonical) {
+		return types.StringValue(tracked.ValueString())
+	}
+	return types.StringValue(canonical)
+}
+
+// setBuiltInContent converts the content member selected by the server's// policy type into its Terraform block.
+func setBuiltInContent(ctx context.Context, diags *diag.Diagnostics, policy *models.Policy, model *PolicyResourceModel) {
+	switch models.CanonicalPolicyType(policy.PolicyType) {
+	case "system_iceberg_compaction":
+		block, d := models.PolicyIcebergCompactionToTFSDK(ctx, policy.Content.IcebergCompaction, model.IcebergCompaction)
+		diags.Append(d...)
+		if !diags.HasError() {
+			model.IcebergCompaction = block
+		}
+	case "system_iceberg_orphan_file_removal":
+		block, d := models.PolicyIcebergOrphanFileRemovalToTFSDK(ctx, policy.Content.IcebergOrphanFileRemoval, model.IcebergOrphanFileRemoval)
+		diags.Append(d...)
+		if !diags.HasError() {
+			model.IcebergOrphanFileRemoval = block
+		}
+	case "system_iceberg_rewrite_manifests":
+		block, d := models.PolicyIcebergRewriteManifestsToTFSDK(ctx, policy.Content.IcebergRewriteManifests, model.IcebergRewriteManifests)
+		diags.Append(d...)
+		if !diags.HasError() {
+			model.IcebergRewriteManifests = block
+		}
+	case "system_iceberg_snapshot_expiration":
+		block, d := models.PolicyIcebergSnapshotExpirationToTFSDK(ctx, policy.Content.IcebergSnapshotExpiration, model.IcebergSnapshotExpiration)
+		diags.Append(d...)
+		if !diags.HasError() {
+			model.IcebergSnapshotExpiration = block
+		}
+	case "system_row_filter":
+		block, d := models.PolicyRowFilterToTFSDK(ctx, policy.Content.RowFilter, model.RowFilter)
+		diags.Append(d...)
+		if !diags.HasError() {
+			model.RowFilter = block
+		}
+	case "system_column_mask":
+		block, d := models.PolicyColumnMaskToTFSDK(ctx, policy.Content.ColumnMask, model.ColumnMask)
+		diags.Append(d...)
+		if !diags.HasError() {
+			model.ColumnMask = block
+		}
+	case "system_access_control":
+		block, d := models.PolicyAccessControlToTFSDK(ctx, policy.Content.AccessControl, model.AccessControl)
+		diags.Append(d...)
+		if !diags.HasError() {
+			model.AccessControl = block
+		}
 	}
 }
 
@@ -500,6 +683,27 @@ func stateToModel(model, state *PolicyResourceModel) {
 	}
 	if model.CustomRules.IsUnknown() {
 		model.CustomRules = state.CustomRules
+	}
+	if model.IcebergCompaction.IsUnknown() {
+		model.IcebergCompaction = state.IcebergCompaction
+	}
+	if model.IcebergOrphanFileRemoval.IsUnknown() {
+		model.IcebergOrphanFileRemoval = state.IcebergOrphanFileRemoval
+	}
+	if model.IcebergRewriteManifests.IsUnknown() {
+		model.IcebergRewriteManifests = state.IcebergRewriteManifests
+	}
+	if model.IcebergSnapshotExpiration.IsUnknown() {
+		model.IcebergSnapshotExpiration = state.IcebergSnapshotExpiration
+	}
+	if model.RowFilter.IsUnknown() {
+		model.RowFilter = state.RowFilter
+	}
+	if model.ColumnMask.IsUnknown() {
+		model.ColumnMask = state.ColumnMask
+	}
+	if model.AccessControl.IsUnknown() {
+		model.AccessControl = state.AccessControl
 	}
 	if model.Audit.IsUnknown() {
 		model.Audit = state.Audit

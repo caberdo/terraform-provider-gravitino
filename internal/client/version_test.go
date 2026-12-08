@@ -285,7 +285,7 @@ func TestCheckRemovedIn(t *testing.T) {
 			name:        "2.0.0 removed it",
 			server:      "2.0.0",
 			detect:      true,
-			wantErr:     `the gravitino_policy_association resource is not available on Gravitino >= 2.0.0, which removed it; the server reports version "2.0.0". Policies are selected through tags there: use gravitino_tag_association.`,
+			wantErr:     `the gravitino_policy_association resource is not available on Gravitino >= 2.0.0, which removed it; the server reports version "2.0.0". Policies are selected through tags there: use gravitino_tag_policy_association to attach a policy to a tag, together with gravitino_tag_association to attach the tag to metadata objects.`,
 			wantVersion: true,
 		},
 		{
@@ -325,7 +325,8 @@ func TestCheckRemovedIn(t *testing.T) {
 			}
 
 			err = c.CheckRemovedIn(context.Background(), 2, 0, 0, "the gravitino_policy_association resource",
-				"Policies are selected through tags there: use gravitino_tag_association.")
+				"Policies are selected through tags there: use gravitino_tag_policy_association to attach a policy to a tag, "+
+					"together with gravitino_tag_association to attach the tag to metadata objects.")
 			switch {
 			case tt.wantErr == "" && err != nil:
 				t.Fatalf("CheckRemovedIn() error = %v, want none", err)

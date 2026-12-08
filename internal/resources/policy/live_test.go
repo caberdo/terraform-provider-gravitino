@@ -92,3 +92,124 @@ resource "gravitino_policy" "this" {
 		},
 	})
 }
+
+// TestLiveAccPolicyResourceCompaction exercises a built-in maintenance policy
+// against a real Gravitino server. The built-in policy types were added by
+// 2.0.0, so the test skips on an older server.
+func TestLiveAccPolicyResourceCompaction(t *testing.T) {
+	acceptance.SkipBefore(t, 2, 0, 0, "the built-in system_iceberg_compaction policy type")
+
+	mlName := acceptance.UniqueName("polml")
+	polName := acceptance.UniqueName("compact")
+
+	cfg := fmt.Sprintf(`
+resource "gravitino_metalake" "this" {
+  name    = %[1]q
+  comment = "live built-in policy metalake"
+}
+
+resource "gravitino_policy" "this" {
+  metalake    = gravitino_metalake.this.name
+  name        = %[2]q
+  comment     = "live compaction policy"
+  policy_type = "system_iceberg_compaction"
+  enabled     = true
+
+  iceberg_compaction {
+    time_trigger      = "0 0 * * * ?"
+    max_partition_num = 5
+    rewrite_strategy  = "binpack"
+  }
+}
+`, mlName, polName)
+
+	updatedCfg := fmt.Sprintf(`
+resource "gravitino_metalake" "this" {
+  name    = %[1]q
+  comment = "live built-in policy metalake"
+}
+
+resource "gravitino_policy" "this" {
+  metalake    = gravitino_metalake.this.name
+  name        = %[2]q
+  comment     = "live compaction policy updated"
+  policy_type = "system_iceberg_compaction"
+  enabled     = true
+
+  iceberg_compaction {
+    time_trigger      = "0 0 * * * ?"
+    max_partition_num = 7
+    rewrite_strategy  = "binpack"
+  }
+}
+`, mlName, polName)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 acceptance.LivePreCheck(t),
+		ProtoV6ProviderFactories: acceptance.ProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("gravitino_policy.this", "policy_type", "system_iceberg_compaction"),
+					resource.TestCheckResourceAttr("gravitino_policy.this", "iceberg_compaction.max_partition_num", "5"),
+					resource.TestCheckResourceAttr("gravitino_policy.this", "iceberg_compaction.time_trigger", "0 0 * * * ?"),
+					resource.TestCheckResourceAttr("gravitino_policy.this", "supported_object_types.#", "0"),
+					resource.TestCheckResourceAttr("gravitino_policy.this", "id", mlName+"."+polName),
+				),
+			},
+			{
+				Config: updatedCfg,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("gravitino_policy.this", "comment", "live compaction policy updated"),
+					resource.TestCheckResourceAttr("gravitino_policy.this", "iceberg_compaction.max_partition_num", "7"),
+				),
+			},
+		},
+	})
+}
+
+// TestLiveAccPolicyResourceAccessControl exercises an experimental built-in
+// access-control policy against a real Gravitino 2.0.0 server.
+func TestLiveAccPolicyResourceAccessControl(t *testing.T) {
+	acceptance.SkipBefore(t, 2, 0, 0, "the built-in system_access_control policy type")
+
+	mlName := acceptance.UniqueName("polml")
+	polName := acceptance.UniqueName("access")
+
+	cfg := fmt.Sprintf(`
+resource "gravitino_metalake" "this" {
+  name    = %[1]q
+  comment = "live access-control policy metalake"
+}
+
+resource "gravitino_policy" "this" {
+  metalake    = gravitino_metalake.this.name
+  name        = %[2]q
+  comment     = "live access-control policy"
+  policy_type = "system_access_control"
+  enabled     = true
+
+  access_control {
+    privileges       = ["SELECT_TABLE"]
+    applicable_roles = ["public"]
+  }
+}
+`, mlName, polName)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 acceptance.LivePreCheck(t),
+		ProtoV6ProviderFactories: acceptance.ProtoV6ProviderFactories(),
+		Steps: []resource.TestStep{
+			{
+				Config: cfg,
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("gravitino_policy.this", "policy_type", "system_access_control"),
+					resource.TestCheckTypeSetElemAttr("gravitino_policy.this", "access_control.privileges.*", "SELECT_TABLE"),
+					resource.TestCheckTypeSetElemAttr("gravitino_policy.this", "access_control.applicable_roles.*", "public"),
+					resource.TestCheckResourceAttr("gravitino_policy.this", "supported_object_types.#", "0"),
+				),
+			},
+		},
+	})
+}

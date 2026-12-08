@@ -614,8 +614,8 @@ func TestPolicyAssociationResource_Create_Rejects200Server(t *testing.T) {
 	if !diagnosticContains(resp.Diagnostics, "Gravitino >= 2.0.0") {
 		t.Errorf("diagnostics = %v, want the removing version named", resp.Diagnostics)
 	}
-	if !diagnosticContains(resp.Diagnostics, "gravitino_tag_association") {
-		t.Errorf("diagnostics = %v, want the tag-based alternative named", resp.Diagnostics)
+	if !diagnosticContains(resp.Diagnostics, "gravitino_tag_policy_association") {
+		t.Errorf("diagnostics = %v, want the tag-policy association alternative named", resp.Diagnostics)
 	}
 }
 

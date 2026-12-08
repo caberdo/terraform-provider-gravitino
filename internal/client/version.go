@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -137,6 +138,90 @@ func (c *Client) CheckPolicyObjectTypesSupported(ctx context.Context, objectType
 			strings.Join(requires131, ", "), version)
 	}
 	return nil
+}
+
+// CheckPolicyTypeSupported returns an error when policyType is one of the
+// built-in policy types that Gravitino 2.0.0 added to policies.yaml and the
+// server reports an older version. `custom` exists in every supported release
+// and is always accepted.
+//
+// The gate fails closed: an unknown version returns the version-lookup error,
+// because an older server rejects a built-in type with an opaque HTTP 400 and
+// the provider cannot tell whether it is safe to send.
+func (c *Client) CheckPolicyTypeSupported(ctx context.Context, policyType string) error {
+	if !models.PolicyTypeRequiresGravitino200(policyType) {
+		return nil
+	}
+	canonical := models.CanonicalPolicyType(policyType)
+
+	version, err := c.ResolveServerVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify that policy type %q is supported by the server: %w", canonical, err)
+	}
+	if !models.ServerVersionAtLeast(version, 2, 0, 0) {
+		return fmt.Errorf("policy type %q requires Gravitino >= 2.0.0, but the server reports version %q",
+			canonical, version)
+	}
+	return nil
+}
+
+// CheckRoleValuesSupported returns an error when a role's securable objects use
+// a privilege name or an object type that Gravitino 2.0.0 added to roles.yaml
+// and the server reports an older version. The diagnostic names the offending
+// privileges and object types, so the user sees which value needs the newer
+// server instead of the opaque 400 the API returns for an unknown enum value.
+//
+// The version detected at provider.Configure is used when it is known, so the
+// check normally costs no request of its own. A server whose version cannot be
+// read fails closed, so a 2.0.0-only value is never sent to it.
+func (c *Client) CheckRoleValuesSupported(ctx context.Context, objects []models.SecurableObject) error {
+	privileges := make([]string, 0, len(objects))
+	objectTypes := make([]string, 0, len(objects))
+	for _, object := range objects {
+		if models.ObjectTypeRequiresGravitino200(object.Type) {
+			objectTypes = append(objectTypes, models.CanonicalObjectType(object.Type))
+		}
+		for _, privilege := range object.Privileges {
+			if models.PrivilegeRequiresGravitino200(privilege.Name) {
+				privileges = append(privileges, models.CanonicalPrivilege(privilege.Name))
+			}
+		}
+	}
+	if len(privileges) == 0 && len(objectTypes) == 0 {
+		return nil
+	}
+
+	// The values come from Terraform sets, which have no order; sort and
+	// deduplicate them so the diagnostic is stable.
+	sort.Strings(privileges)
+	sort.Strings(objectTypes)
+	privileges = slices.Compact(privileges)
+	objectTypes = slices.Compact(objectTypes)
+
+	version, err := c.ResolveServerVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("cannot verify that %s are supported by the server: %w",
+			roleRestrictionFeature(privileges, objectTypes), err)
+	}
+	if !models.ServerVersionAtLeast(version, 2, 0, 0) {
+		return fmt.Errorf("%s require Gravitino >= 2.0.0, but the server reports version %q",
+			roleRestrictionFeature(privileges, objectTypes), version)
+	}
+	return nil
+}
+
+// roleRestrictionFeature names the restricted role values in a diagnostic, e.g.
+// "role privilege(s) MANAGE_DOMAIN and securable object type(s) DOMAIN".
+func roleRestrictionFeature(privileges, objectTypes []string) string {
+	switch {
+	case len(privileges) > 0 && len(objectTypes) > 0:
+		return fmt.Sprintf("role privilege(s) %s and securable object type(s) %s",
+			strings.Join(privileges, ", "), strings.Join(objectTypes, ", "))
+	case len(privileges) > 0:
+		return fmt.Sprintf("role privilege(s) %s", strings.Join(privileges, ", "))
+	default:
+		return fmt.Sprintf("role securable object type(s) %s", strings.Join(objectTypes, ", "))
+	}
 }
 
 // CheckIndexesSupported returns an error when an index uses an

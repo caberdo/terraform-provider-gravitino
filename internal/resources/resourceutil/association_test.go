@@ -11,6 +11,41 @@ func TestAssociationID(t *testing.T) {
 	}
 }
 
+func TestTagPolicyAssociationID(t *testing.T) {
+	tests := []struct {
+		name          string
+		selectorType  string
+		selectorValue string
+		want          string
+	}{
+		{
+			name:         "all values",
+			selectorType: "ALL_VALUES",
+			want:         "ml.PII.masking.ALL_VALUES",
+		},
+		{
+			name:          "tag value",
+			selectorType:  "TAG_VALUE",
+			selectorValue: "finance",
+			want:          "ml.PII.masking.TAG_VALUE.finance",
+		},
+		{
+			name:          "tag value with dots",
+			selectorType:  "TAG_VALUE",
+			selectorValue: "eu.finance",
+			want:          "ml.PII.masking.TAG_VALUE.eu.finance",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := TagPolicyAssociationID("ml", "PII", "masking", tt.selectorType, tt.selectorValue); got != tt.want {
+				t.Errorf("TagPolicyAssociationID = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestDiffAssociationNames(t *testing.T) {
 	tests := []struct {
 		name       string
