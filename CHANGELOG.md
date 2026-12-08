@@ -1,5 +1,216 @@
 ## Unreleased
 
+## [0.15.0] - 2026-12-08
+
+FEATURES:
+- The provider now supports Gravitino `1.1.1`, `1.2.0`, `1.2.1`, `1.3.0` and `1.3.1` from one
+  build. Resources and data sources that a later release introduced fail on an older server with an
+  explicit diagnostic naming the required version instead of the server's opaque `404`/`400`:
+  `gravitino_function` requires `1.2.0`; `gravitino_view`, `gravitino_idp_user`,
+  `gravitino_idp_group`, `gravitino_principal` and the health data sources require `1.3.0`; a
+  `gravitino_role` privilege update requires `1.2.0`; and group owners plus the `FUNCTION` role
+  object type and function privileges require `1.3.0`. The acceptance matrix runs against every
+  supported release. Apache published no final `1.2.1` image, so the `1.2.1` cell aliases the
+  published `1.2.1-rc2` image, which reports version `1.2.1`.
+- Gravitino `2.0.0` is supported from the same build, and the acceptance matrix now covers `1.1.1`,
+  `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0`. `2.0.0` selects policies through tags and removed the direct
+  associations, so `gravitino_policy_association` and the `gravitino_policy_objects` data source fail
+  with an explicit diagnostic naming the release and the replacement (`gravitino_tag_association` /
+  `gravitino_tag_objects`); a refresh drops the association from state and destroy skips the removed
+  request. The `gravitino_secrets` data source is served from `2.0.0`, which shipped the secrets API
+  (the 1.4 line never released), and the job live fixture passes the template placeholder argument
+  `2.0.0` requires.
+- `gravitino_tag` supports the assignment values Gravitino `2.0.0` added: the
+  create-only `allowed_values` attribute constrains the values a tag may be
+  assigned with, and the computed `assignment_values` reports the values the
+  server returns. `gravitino_tag_association` gains an optional `assignments` set
+  of `{name, value}` entries next to the existing `tags`, and
+  `gravitino_object_tags` gains an `assignments` list that includes inherited
+  values. A value-bearing association sends the `application/vnd.gravitino.v2+json`
+  request; a name-only association keeps the exact v1 payload, and every
+  value-bearing attribute is rejected on a server older than `2.0.0` with an
+  explicit diagnostic. Existing configurations and state are unchanged.
+- `gravitino_tag_policy_association` attaches a policy to a tag, the governance
+  model Gravitino `2.0.0` uses instead of direct policy associations. The new
+  resource takes `metalake`, `tag`, `policy` and `selector_type` (`ALL_VALUES` or
+  `TAG_VALUE`), plus `selector_value` when the selector is `TAG_VALUE`, and imports
+  as `metalake.tag.policy.selector_type[.selector_value]`. The new
+  `gravitino_tag_policies` and `gravitino_policy_tags` data sources list the
+  associations in both directions. A `404` on destroy is treated as success and a
+  `409` on create is idempotent when the existing selector matches. Every surface
+  is rejected on a server older than `2.0.0` with an explicit diagnostic, and the
+  `gravitino_policy_association` diagnostic now names the new resource.
+- `gravitino_policy` supports the seven built-in policy types Gravitino `2.0.0` added:
+  `system_iceberg_compaction`, `system_iceberg_orphan_file_removal`,
+  `system_iceberg_rewrite_manifests`, `system_iceberg_snapshot_expiration`, `system_row_filter`,
+  `system_column_mask` and `system_access_control`. Each type has a typed nested content block;
+  `policy_type` accepts the case-insensitive request spelling the API documents and the request
+  carries the canonical lower-case form. The provider rejects content of another type and validates
+  the mutually exclusive `timeTrigger`/`commitTrigger` modes, `minIntervalMs`, the compaction
+  `sortOrder` rules and the option bags before sending a request. Every built-in type fails with an
+  explicit `Requires Gravitino >= 2.0.0` diagnostic on an older server; `custom` is unchanged.
+  `supported_object_types` is now optional (required for `custom`) and documents that `2.0.0` no
+  longer enforces it.
+- `gravitino_role` accepts the 19 privileges and three securable object types that Gravitino
+  `2.0.0` added to `roles.yaml`: `PROBE_TABLE_LIKE`, `USE_SECRETS`, `INCLUDE_CREDENTIAL_SECRETS`,
+  `VIEW_TAG`, `VIEW_POLICY`, `VIEW_SECRET_PROVIDERS`, `CREATE_VIEW`, `SELECT_VIEW`,
+  `CREATE_SEMANTIC_MODEL`, `USE_SEMANTIC_MODEL`, `MODIFY_SEMANTIC_MODEL`, `MANAGE_DOMAIN`,
+  `USE_DOMAIN`, `CREATE_ONTOLOGY`, `USE_ONTOLOGY`, `MODIFY_ONTOLOGY`, `VIEW_DEFINITION`,
+  `CREATE_DEFINITION`, `MANAGE_DEFINITIONS`, and the securable object types `DOMAIN`,
+  `SEMANTIC_MODEL` and `ONTOLOGY`. The `gravitino_roles` data source accepts the same object types
+  as `resource_type`. Every new value is rejected on an older server with an explicit
+  `Requires Gravitino >= 2.0.0` diagnostic that names the offending privilege or object type,
+  instead of the server's opaque `400`; the existing `1.3.1` values keep working unchanged.
+- `gravitino_catalog`, `gravitino_schema` and `gravitino_fileset` gain optional
+  `secret_bindings` and `secret_references` maps that declare secret properties
+  through Gravitino's secrets API. A binding carries a provider and a sensitive
+  `plaintext` that the server writes through the provider; a reference carries a
+  provider and its locator attributes. The provider sends both in the create
+  request and applies each change in place with exactly one `setSecretBinding` or
+  `setSecretReference` update; removing an entry removes the property. `plaintext`
+  is write-only: it is never logged, never refreshed from the API and never
+  returned by it. All four attributes require Gravitino `2.0.0` or newer and fail
+  with an explicit diagnostic on an older server. The new
+  `gravitino_secret_providers` data source lists the registered providers with
+  their name and type, and also requires Gravitino `2.0.0` or newer.
+- `gravitino_fileset` changes its `type` in place on Gravitino `2.0.0` or newer,
+  through the `updateType` request: converting `managed` to `external` and back
+  keeps the fileset identity, its storage location and its files. Converting to
+  `external` retains the data when the fileset is destroyed; converting to
+  `managed` hands the data to Gravitino, which then deletes it on destroy. An
+  older server cannot change the type, so the same change still plans a
+  replacement there, warns in the plan that it requires Gravitino `>= 2.0.0`, and
+  drops the existing fileset (and a managed fileset's data) first.
+- `gravitino_job` and the `gravitino_job`/`gravitino_jobs` data sources expose the Gravitino
+  `2.0.0` job additions: `runtime_job_template` (the resolved template that was submitted, with the
+  placeholders replaced), and the captured `stdout`/`stderr` output, which is only fetched by an
+  opt-in `include_output = true` with optional `output_max_lines`/`output_max_bytes` caps. The
+  `gravitino_jobs` data source also accepts the `queued_after`, `started_after`, `finished_after`,
+  `sort_by` and `sort_order` filters, and sends `job_template` to the server as `jobTemplateName`.
+  Without `include_output` no output parameter is sent and `stdout`/`stderr` stay null, so a plan
+  never pulls large logs. The output is not marked sensitive: it is opt-in, and a job's logs are
+  part of the state the run produces. Every new field and argument requires Gravitino `>= 2.0.0`
+  and fails with an explicit diagnostic on an older server; `runtime_job_template` is null there.
+- `gravitino_table` accepts the six data-skipping index types Gravitino `2.0.0` added
+  (`data_skipping_ngrambfv1`, `data_skipping_tokenbfv1`, `data_skipping_text`,
+  `data_skipping_vector_similarity`, `data_skipping_annoy` and `data_skipping_usearch`), and the
+  `gravitino_table` / `gravitino_view` column types `variant`, `null`, `geometry`, `geography`,
+  `geometry(<srid>)` and `geography(<crs>,<algorithm>)`. On an older server those values fail with
+  an explicit `Requires Gravitino >= 2.0.0` diagnostic instead of the server's opaque `400`. The
+  `1.3.1` data-skipping index types and the `external` column type keep their existing gate, and the
+  client now accepts the named-argument `geography(crs, algorithm)` form, whose parameters Gravitino
+  validates.
+- `gravitino_domain` manages Gravitino 2.0.0 domains, business areas that group data
+  assets, glossary terms and knowledge base articles. It supports in-place updates of the
+  comment, properties, parent, status and backing tag plus an in-place rename, and it binds
+  or creates the backing tag the domain selects its members with. The `gravitino_domains`,
+  `gravitino_domain`, `gravitino_domain_objects` and `gravitino_object_domains` data sources
+  read the domains and their membership. Every call is rejected on a server older than
+  Gravitino 2.0.0 with an explicit `Requires Gravitino >= 2.0.0` diagnostic.
+- `gravitino_term` manages a Gravitino `2.0.0` glossary term end to end, with
+  `gravitino_term`, `gravitino_terms`, `gravitino_term_bindings`,
+  `gravitino_term_hierarchy` and `gravitino_term_revision` for reads. Term names are
+  single path segments and may contain dots, and an import ID splits only on the first
+  dot, so `my_metalake.session.events` round-trips unchanged. Update requests carry the
+  revision token from state as `expectedRevision`; a concurrent edit fails with an
+  explicit revision-conflict diagnostic naming the refresh that resolves it. Every
+  operation is gated on `Requires Gravitino >= 2.0.0`, which introduced the terms API.
+- Gravitino `2.0.0` adds the knowledge base API. The new `gravitino_kb_article` resource manages
+  articles with a nested `body` object (`format` plus `content`, so Markdown or HTML is never
+  re-encoded as a JSON string), `title`, `status`, the governing `domains`, `terms`, `objects`,
+  `comment`, `synonyms`, `source_reference` and `properties`, and reports the owner, audit block and
+  revision token. Shrinking `domains` sends the documented `DELETE .../domains/{domain}` request;
+  growing it uses `updateDomains`. Term and asset bindings are diffed with `addTerms`/`removeTerms`
+  and `addObjects`/`removeObjects`.
+
+  The `gravitino_kb_article`, `gravitino_kb_articles`, `gravitino_kb_article_terms` and
+  `gravitino_kb_article_objects` data sources read the metadata, the body and the paginated binding
+  lists; the binding data sources expose `has_more`. Every surface is gated with
+  `Requires Gravitino >= 2.0.0` and fails with an explicit diagnostic on an older server instead of
+  the server's opaque response.
+- `gravitino_semantic_model` manages a Gravitino `2.0.0` Semantic Model end to end:
+  the nested `definition` covers `ai_context`, datasets with their fields, relationships,
+  metrics and custom extensions as framework list and object models, and comment, property
+  and definition changes are applied in place. Renaming a model, including moving it to
+  another schema through `newSchemaName`, is a separate `rename` request, and every update
+  carries the revision last read as `expectedRevision`, so a concurrent edit fails with an
+  explicit revision-conflict diagnostic naming the refresh that resolves it.
+  `gravitino_semantic_model_ossie` imports a standalone Apache Ossie YAML or JSON document
+  verbatim, and `gravitino_semantic_model_ossie` (data source) exports the document byte
+  for byte, so an exported document round-trips through a re-import without loss. The
+  `gravitino_semantic_model`, `gravitino_semantic_models`, `gravitino_semantic_model_revisions`,
+  `gravitino_semantic_model_metrics` and `gravitino_semantic_model_datasets` data sources
+  cover reads, revisions, cross-model metrics and table/view dataset associations. Every
+  operation is gated on `Requires Gravitino >= 2.0.0`, which introduced the Semantic Model
+  API.
+- Gravitino `2.0.0` adds ontologies and ontology mappings. The new `gravitino_ontology` resource manages a
+  metalake-scoped ontology with a nested `definition` (`ai_context`, `prefixes`, `requires`, `annotations`
+  and the `ontology` concepts with their `relationships` and `roles`), plus `comment` and `properties`,
+  and reports the audit block. `gravitino_ontology_mapping` manages a mapping under
+  `metalake/catalog/schema/semantic-model`: `ontology`, a nested `definition` with `concept_mappings`
+  and `nonportable_extensions`, `comment` and `properties`. Renames, comments, properties and
+  definitions are applied in place through the documented update requests; the recursive
+  `referentMappings`/`children` subtrees are JSON text because Terraform cannot express recursive
+  blocks. `ai_context` and every annotation value are JSON text and are compared semantically, so
+  whitespace and member order never cause drift.
+
+  Both resources can be created from a standalone Apache Ossie document through `ossie_document` and
+  `ossie_format` (`POST .../ossie`); the document is sent verbatim and the definition is filled during
+  apply, so a YAML or JSON document is never re-encoded. The `gravitino_ontologies`,
+  `gravitino_ontology`, `gravitino_ontology_mappings`, `gravitino_ontology_mapping` data sources read
+  the names, one ontology, the mappings of a semantic model or of an ontology, and one mapping;
+  `gravitino_ontology_ossie` and `gravitino_ontology_mapping_ossie` export the latest document
+  verbatim for a lossless round trip.
+
+  Every surface is gated on `Requires Gravitino >= 2.0.0` and fails on an older server with an explicit
+  diagnostic instead of the server's opaque response.
+- Gravitino `2.0.0` extends the shared metadata object type enums. `gravitino_tag_association`, the
+  `gravitino_object_tags` data source, `gravitino_policy.supported_object_types`, the
+  `gravitino_object_policies` data source, `gravitino_statistics` and `gravitino_credentials` now
+  accept `SEMANTIC_MODEL` and `ONTOLOGY`, and `gravitino_owner` accepts `DOMAIN`, `GLOSSARY_TERM` and
+  `KNOWLEDGE_BASE_ARTICLE`. Every new value is rejected on an older server with an explicit
+  `Requires Gravitino >= 2.0.0` diagnostic instead of the server's opaque `400`; the existing `1.3.1`
+  values keep working unchanged and the `gravitino_policy_association` resource remains limited to
+  servers that still serve direct policy associations.
+- The provider gains an optional `active_roles` set that sends Gravitino's
+  `X-Gravitino-Active-Roles` header on every request, narrowing each call to the union of just the
+  listed roles instead of every role the caller holds. Names are sorted and percent-encoded as the
+  Gravitino documentation requires, so non-ASCII names, commas and a literal `%` are supported; an
+  unset or empty set sends no header. `active_roles` requires Gravitino `2.0.0` or newer and fails the
+  provider configuration with an explicit diagnostic on an older or unidentifiable server. It is a
+  per-provider setting, so use a second provider block with an `alias` to vary the active roles per
+  resource. Can also be set through the comma-separated `GRAVITINO_ACTIVE_ROLES` environment variable.
+
+BUG FIXES:
+- `gravitino_idp_user` updates a password on Gravitino `2.0.0` again, using
+  `PUT /idp/users/{user}/password` with `newPassword` (and, for a self-service change, the new optional
+  sensitive `old_password`); servers before `2.0.0` keep the old `PUT /idp/users/{user}` request with
+  `password`. The resource and its data source now expose `enabled`, which Gravitino `2.0.0` added and
+  updates through `PUT /idp/users/{user}/enabled`; on older servers a non-default `enabled` value or
+  `old_password` fails with an explicit `Requires Gravitino >= 2.0.0` diagnostic instead of being
+  ignored. Existing state needs no migration: `enabled` defaults to `true`, the value older servers
+  always report.
+- `gravitino_policy` with `policy_type = "system_access_control"` now applies on Gravitino `2.0.0`. The
+  server returns the access-control privilege enum in lowercase (`select_table`) while the schema
+  plans the canonical uppercase form, which made every create fail with "Provider produced
+  inconsistent result after apply"; the read path now maps the privileges back to uppercase. The
+  live test creates a real `gravitino_role` for `applicable_roles` instead of naming a role that a
+  fresh metalake does not have.
+- `gravitino_catalog`, `gravitino_schema` and `gravitino_fileset` keep a configured
+  property value in state when Gravitino `2.0.0` omits or masks it in the API
+  response. The server omits reserved and hidden properties and returns other
+  hidden values (credentials, for example) as `******`; storing that mask failed
+  the apply with "inconsistent values for sensitive attribute" on a catalog and
+  caused a perpetual diff on a schema or fileset. The configured value now stays
+  in state, and one warning names the keys the server did not return, because a
+  change made outside Terraform to those keys cannot be detected.
+
+CHORES:
+- The CI, release and coverage tooling moves to `caberdo/terraform-provider-kit` at `v0.17.0`.
+  Its weekly maintenance check no longer asks the supported-versions matrix for stable releases below
+  the declared support floor, so a young support window no longer produces a version-matrix issue that
+  cannot be fixed without testing releases the provider does not support.
+
 ## [0.14.0] - 2026-11-17
 
 SECURITY:
