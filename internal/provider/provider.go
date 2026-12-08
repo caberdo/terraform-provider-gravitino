@@ -27,6 +27,8 @@ import (
 	dsmetalake "github.com/gravitino/terraform-provider-gravitino/internal/datasources/metalake"
 	dsmodel "github.com/gravitino/terraform-provider-gravitino/internal/datasources/model"
 	dsmodelversion "github.com/gravitino/terraform-provider-gravitino/internal/datasources/model_version"
+	dsontology "github.com/gravitino/terraform-provider-gravitino/internal/datasources/ontology"
+	dsontologymapping "github.com/gravitino/terraform-provider-gravitino/internal/datasources/ontology_mapping"
 	dsowner "github.com/gravitino/terraform-provider-gravitino/internal/datasources/owner"
 	dspartition "github.com/gravitino/terraform-provider-gravitino/internal/datasources/partition"
 	dspolicy "github.com/gravitino/terraform-provider-gravitino/internal/datasources/policy"
@@ -54,6 +56,8 @@ import (
 	rsmetalake "github.com/gravitino/terraform-provider-gravitino/internal/resources/metalake"
 	rsmodel "github.com/gravitino/terraform-provider-gravitino/internal/resources/model"
 	rsmodelversion "github.com/gravitino/terraform-provider-gravitino/internal/resources/model_version"
+	rsontology "github.com/gravitino/terraform-provider-gravitino/internal/resources/ontology"
+	rsontologymapping "github.com/gravitino/terraform-provider-gravitino/internal/resources/ontology_mapping"
 	rsowner "github.com/gravitino/terraform-provider-gravitino/internal/resources/owner"
 	rspartition "github.com/gravitino/terraform-provider-gravitino/internal/resources/partition"
 	rspolicy "github.com/gravitino/terraform-provider-gravitino/internal/resources/policy"
@@ -522,6 +526,12 @@ func (p *GravitinoProvider) DataSources(_ context.Context) []func() datasource.D
 		dsmodel.NewModelsDataSource,
 		dsmodelversion.NewModelVersionDataSource,
 		dsmodelversion.NewModelVersionsDataSource,
+		dsontology.NewOntologiesDataSource,
+		dsontology.NewOntologyDataSource,
+		dsontology.NewOntologyOssieDataSource,
+		dsontologymapping.NewOntologyMappingsDataSource,
+		dsontologymapping.NewOntologyMappingDataSource,
+		dsontologymapping.NewOntologyMappingOssieDataSource,
 		dstag.NewListDataSource,
 		dstag.NewGetDataSource,
 		dstag.NewObjectTagsDataSource,
@@ -588,6 +598,8 @@ func (p *GravitinoProvider) Resources(_ context.Context) []func() resource.Resou
 		rsschema.NewSchemaResource,
 		rsmodel.New,
 		rsmodelversion.NewModelVersionResource,
+		rsontology.New,
+		rsontologymapping.New,
 		rsowner.NewOwnerResource,
 		rstable.NewTableResource,
 		rstag.New,
