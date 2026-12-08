@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -438,10 +439,30 @@ func PolicyAccessControlToTFSDK(ctx context.Context, content *AccessControlConte
 	}
 
 	block := PolicyAccessControlTFSDK{
-		Privileges:      policySetOrPrevious(content.Privileges, prev.Privileges),
+		// Gravitino serialises the privilege enum in lowercase ("select_table"),
+		// while the schema validates and plans the canonical uppercase form. Map
+		// the server value back so a refresh does not produce a value the plan
+		// never contained ("Provider produced inconsistent result after apply").
+		Privileges:      policySetOrPrevious(upperStrings(content.Privileges), prev.Privileges),
 		ApplicableRoles: policySetOrPrevious(content.ApplicableRoles, prev.ApplicableRoles),
 	}
 	return types.ObjectValueFrom(ctx, PolicyAccessControlAttrTypes(), block)
+}
+
+// upperStrings returns values in the canonical uppercase form the policy schema
+// exposes, preserving order and skipping blanks.
+func upperStrings(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		normalized = append(normalized, strings.ToUpper(value))
+	}
+	return normalized
 }
 
 // policyBlockAs decodes a known, non-null nested block into model. A null or
