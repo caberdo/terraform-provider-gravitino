@@ -41,7 +41,7 @@ request below the per-scope floor in `.github/coverage-baseline.txt`, whose tota
 and `tfkit coverage merge` keeps one line per block however the inputs were instrumented, so the
 merged total does not depend on which profile is read last. The measured total is `measured_total`
 in that file rather than a number quoted here, because it moves with every test. `go.mod` and the
-acceptance container both instrument with Go 1.27.3, so the unit and merged profiles use the same
+acceptance container both instrument with Go 1.27.5, so the unit and merged profiles use the same
 statement weighting (see §4.3).
 `signed_releases` and `version_tags_signed` are **Met** since the tagged release became GPG-signed
 with the public key committed (§4.3). Gold (10) is **not reachable while the project has one
@@ -142,7 +142,7 @@ already ignores such external hosts, so a missing project cannot break `Validate
 | `crypto_random` | N/A | The provider generates no cryptographic keys and no nonces; it signs nothing and encrypts nothing itself. The one random value it produces is a test-name suffix in `internal/acceptance`. | `blob/internal/acceptance/live.go` |
 | `delivery_mitm` | Met | Releases are delivered over HTTPS/SSH from GitHub and the Terraform Registry; Terraform records the release checksums in `.terraform.lock.hcl`. | `blob/.github/workflows/release.yml` |
 | `delivery_unsigned` | Met | Nothing is verified by an unsigned hash: the release's `SHA256SUMS` file is GPG-signed (`…_SHA256SUMS.sig`) and published next to the artifacts, the build carries SLSA v1.0 provenance verifiable with `gh attestation verify`, and Terraform itself re-checks the recorded checksums in `.terraform.lock.hcl`. | `blob/README.md#verifying-a-release`, `https://github.com/caberdo/terraform-provider-gravitino/releases/tag/v0.13.0` |
-| `vulnerabilities_fixed_60_days` | Met | `govulncheck ./...` reports no vulnerability reachable from the provider binary. `go.mod` requires Go 1.27.3 (the stdlib `crypto/x509` fix, GO-2026-6809) and `golang.org/x/net` v0.60.0 (five HTTP/2 fixes: GO-2026-6603, GO-2026-6610, GO-2026-6611, GO-2026-6612, GO-2026-6617), and the `Vulnerability Scan` job reruns the scan on every pull request and blocks `Test`, so either pin cannot regress unnoticed. The only advisory left in the module graph is `golang.org/x/crypto/openpgp` (no fix published), which the provider does not import; `go-git`, `go-billy` and `goldmark` are docs/registry tooling outside the released binary. | `blob/go.mod`, `blob/.github/workflows/test.yml` |
+| `vulnerabilities_fixed_60_days` | Met | `govulncheck ./...` reports no vulnerability reachable from the provider binary. `go.mod` requires Go 1.27.5 and `golang.org/x/net` v0.64.0 (closing the reachable stdlib and HTTP/2 advisories, including GO-2026-6809 and GO-2026-6603, GO-2026-6610, GO-2026-6611, GO-2026-6612, GO-2026-6617), and the `Vulnerability Scan` job reruns the scan on every pull request and blocks `Test`, so either pin cannot regress unnoticed. The only advisory left in the module graph is `golang.org/x/crypto/openpgp` (no fix published), which the provider does not import; `go-git`, `go-billy` and `goldmark` are docs/registry tooling outside the released binary. | `blob/go.mod`, `blob/.github/workflows/test.yml` |
 | `vulnerabilities_critical_fixed` | Met | No open critical vulnerability; `govulncheck ./...` reports none reachable, and the `Vulnerability Scan` job runs the same scan on every pull request. | `blob/.github/workflows/test.yml` |
 | `no_leaked_credentials` | Met | No valid private credential is in the repository or its history: the credentials in `examples/` and the test fixtures are `admin`/`admin` against a local container, `.gitignore` excludes key material, provider credentials come from the block or `GRAVITINO_*` at runtime, and the four credential-bearing attributes are `Sensitive`. | `blob/.gitignore`, `blob/internal/provider/provider.go` |
 | `static_analysis` | Met | Applied before every release and on every pull request: gosec (security rules, SARIF uploaded to code scanning) and golangci-lint (staticcheck, govet, errcheck, bodyclose). | `blob/.github/workflows/test.yml` |
@@ -275,8 +275,8 @@ true.
 
 1. **`vulnerabilities_fixed_60_days`.** Met without a reachability argument since
    [`#73`](https://github.com/caberdo/terraform-provider-gravitino/issues/73): `govulncheck ./...`
-   finds nothing reachable from the provider, and `go.mod` pins Go 1.27.3 and
-   `golang.org/x/net` v0.60.0. Advisories do remain in docs/registry tooling (`go-git`,
+   finds nothing reachable from the provider, and `go.mod` pins Go 1.27.5 and
+   `golang.org/x/net` v0.64.0. Advisories do remain in docs/registry tooling (`go-git`,
    `go-billy`, `goldmark`) and in `x/crypto/openpgp`, which the provider never imports; the
    `Vulnerability Scan` job is what keeps the reachable answer at zero rather than a periodic
    manual query.

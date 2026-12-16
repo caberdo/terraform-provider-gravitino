@@ -40,8 +40,8 @@ and CI reports the merged unit + acceptance statement coverage in its job summar
 ([#49](https://github.com/caberdo/terraform-provider-gravitino/issues/49)).
 
 The reachable supply-chain exposure is closed ([#73](https://github.com/caberdo/terraform-provider-gravitino/issues/73)):
-`go.mod` requires Go **1.27.3**, so the stdlib `crypto/x509` fix (GO-2026-6809) is in the released
-binary, and `golang.org/x/net` **v0.60.0** closes the five HTTP/2 advisories (GO-2026-6603,
+`go.mod` requires Go **1.27.5**, so the stdlib fixes are in the released
+binary, and `golang.org/x/net` **v0.64.0** closes the HTTP/2 advisories (including GO-2026-6603,
 GO-2026-6610, GO-2026-6611, GO-2026-6612, GO-2026-6617). `govulncheck ./...` reports no
 vulnerability reachable from the provider, and the `Vulnerability Scan` CI job runs it on every pull
 request and blocks the `Test` job, so a dependency change cannot silently reintroduce one. The one

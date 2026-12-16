@@ -246,7 +246,7 @@ The merged profile is the number to quote, and the gate is the number that block
 bare `-coverprofile` measures each package against its own statements only. Statement counts depend
 on the Go patch release that produced the profile, and a merged profile takes them from the profile
 `tfkit coverage merge` reads last, so compare within one toolchain; `go.mod` and the acceptance
-container both use Go 1.27.3.
+container both use Go 1.27.5.
 
 ## Release pipeline
 
