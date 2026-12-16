@@ -1,0 +1,1 @@
+The build now requires Go 1.27.5 and `golang.org/x/net` v0.64.0, closing the reachable standard-library and HTTP/2 vulnerabilities reported by `govulncheck`. The acceptance container images and the documentation pin the same Go toolchain.

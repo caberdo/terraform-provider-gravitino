@@ -25,7 +25,7 @@ Terraform state as the rest of your infrastructure.
 | 🧪 **Tested against real servers** | The container acceptance suite runs against Gravitino `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0` (`.github/gravitino-versions.txt`) |
 | 🧱 **Version gates, not opaque 400s** | One build serves every supported server version: the schema accepts the union and a runtime gate refuses a value or an endpoint an older server does not have with a diagnostic naming the required version (`Gravitino >= 1.2.0` or `>= 1.3.1`), and names the replacement for an endpoint 2.0.0 removed |
 | 🔐 **Verifiable supply chain** | GPG-signed release tags, signed `SHA256SUMS`, SLSA build provenance, SPDX SBOM and the Terraform registry manifest in every release |
-| ⚡ **Modern internals** | terraform-plugin-framework v1.19.0 (plugin protocol 6.0), Go 1.27.4, Docker/Podman acceptance harness against a real server |
+| ⚡ **Modern internals** | terraform-plugin-framework v1.19.0 (plugin protocol 6.0), Go 1.27.5, Docker/Podman acceptance harness against a real server |
 
 ## Contents
 
@@ -130,7 +130,7 @@ export GRAVITINO_PASSWORD="admin"
 |---|---|
 | Terraform | 1.0 or later (plugin protocol 6.0, see [`terraform-registry-manifest.json`](./terraform-registry-manifest.json)) |
 | Gravitino | API v1.3.0, with the v1.3.1 additions, runtime gates for the older releases and the 2.0.0 removals; acceptance-tested against `1.1.1`, `1.2.1`, `1.3.0`, `1.3.1` and `2.0.0` (`.github/gravitino-versions.txt`) |
-| Go (to build from source) | 1.27.4 |
+| Go (to build from source) | 1.27.5 |
 
 Some capabilities depend on server-side configuration and only work once the matching Gravitino
 feature is enabled — roles, owners, users and groups on `gravitino.authorization.enable`, IDP users
